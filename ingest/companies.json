@@ -1,0 +1,15 @@
+{
+  "_comment": "Companies whose public ATS job boards we read. 'slug' is the board name in the careers URL: boards.greenhouse.io/<slug>, jobs.lever.co/<slug>, jobs.ashbyhq.com/<slug>. Entries marked verified=false are a starter list that has not been checked yet: run `python -m ingest check-companies` and fix or disable any that report 'not found'. Set enabled=false to skip an entry without deleting it.",
+  "companies": [
+    {"name": "Sprinto", "ats": "lever", "slug": "Sprinto", "verified": true},
+    {"name": "Ema", "ats": "ashby", "slug": "ema", "verified": true},
+    {"name": "Razorpay", "ats": "greenhouse", "slug": "razorpaysoftwareprivatelimited", "verified": false},
+    {"name": "Groww", "ats": "greenhouse", "slug": "groww", "verified": false},
+    {"name": "Postman", "ats": "greenhouse", "slug": "postman", "verified": false},
+    {"name": "BrowserStack", "ats": "greenhouse", "slug": "browserstack", "verified": false},
+    {"name": "CRED", "ats": "lever", "slug": "cred", "verified": false},
+    {"name": "Meesho", "ats": "lever", "slug": "meesho", "verified": false},
+    {"name": "Zeta", "ats": "lever", "slug": "zeta", "verified": false},
+    {"name": "InMobi", "ats": "greenhouse", "slug": "inmobi", "verified": false}
+  ]
+}

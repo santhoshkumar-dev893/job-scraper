@@ -1,0 +1,171 @@
+"""
+Turn a RawJob into Markdown plus structured skills and facts.
+
+Order of work, cheapest first:
+1. Structured fields from the source (salary, workplace type, location).
+2. Rules (ingest.rules): CTC, experience, notice period, work mode, and skill
+   levels from the section each skill appears in.
+3. spaCy dictionary match for skills.
+4. One LLM call, only when the rules leave gaps that matter for scoring:
+   no skills found, many skills without a level, or no experience range.
+   The call asks only for the facts still missing, and its result is cached by
+   description, so a posting is never sent twice.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Protocol
+
+from ingest.locations import cities_in
+from ingest.models import Extraction, JobFacts, RawJob, SkillDetail
+from ingest.rules import facts_from_rules, level_at, split_lines
+from ingest.text import html_to_markdown
+
+log = logging.getLogger(__name__)
+
+UNSPECIFIED = "unspecified"
+# Call the LLM when more than this share of found skills have no level.
+UNSPECIFIED_SHARE_FOR_LLM = 0.3
+
+
+class SkillMatcher(Protocol):
+    def extract(self, text: str) -> list:  # list of objects with .name, .category, .start
+        ...
+
+
+@dataclass
+class EnrichStats:
+    llm_calls: int = 0
+    llm_cache_hits: int = 0
+    llm_skipped_rules_enough: int = 0
+    llm_skipped_budget: int = 0
+    llm_failed: int = 0
+
+
+class Enricher:
+    def __init__(self, spacy: SkillMatcher, canonical_lookup: dict[str, tuple[str, str]],
+                 llm=None, llm_budget: int = 300):
+        self.spacy = spacy
+        self.lookup = canonical_lookup
+        self.llm = llm
+        self.llm_budget = llm_budget
+        self.stats = EnrichStats()
+
+    def enrich(self, job: RawJob) -> tuple[str, Extraction]:
+        description = html_to_markdown(job.description_html)
+        cities = cities_in(job.location) or cities_in(description)
+        facts = facts_from_rules(job, description, cities)
+        skills = self._rule_skills(description)
+
+        extraction = Extraction(skills=skills, facts=facts, status="rules_only")
+        if not description:
+            extraction.warnings.append("empty description")
+            return description, extraction
+
+        reasons = self._llm_reasons(skills, facts)
+        if not reasons:
+            self.stats.llm_skipped_rules_enough += 1
+            return description, extraction
+        if self.llm is None:
+            extraction.status = "llm_disabled"
+            return description, extraction
+        if self.stats.llm_calls >= self.llm_budget:
+            self.stats.llm_skipped_budget += 1
+            extraction.status = "llm_skipped"
+            extraction.warnings.append("llm budget for this run used up")
+            return description, extraction
+
+        missing = facts.missing()
+        if facts.notice_period_days is None:
+            missing.append("notice")
+        calls_before = getattr(self.llm, "calls", 0)
+        try:
+            result = self.llm.extract(description, known_skills=[s.name for s in skills], missing_facts=missing)
+        except Exception:  # noqa: BLE001 - enrichment must not kill ingest
+            log.exception("LLM extraction raised for %s", job.job_id)
+            self.stats.llm_failed += 1
+            extraction.status = "llm_failed"
+            return description, extraction
+
+        if getattr(result, "cached", False):
+            self.stats.llm_cache_hits += 1
+        elif getattr(self.llm, "calls", 0) > calls_before:
+            self.stats.llm_calls += 1
+
+        extraction.model = getattr(result, "model", None)
+        extraction.warnings.extend(result.warnings)
+        if result.status not in ("ok", "partial"):
+            self.stats.llm_failed += 1
+            extraction.status = "llm_failed"
+            return description, extraction
+
+        extraction.skills = self._merge_llm_skills(skills, result.skills)
+        extraction.facts = self._merge_facts(facts, result.facts)
+        extraction.status = "cached" if getattr(result, "cached", False) else f"llm_{result.status}"
+        return description, extraction
+
+    # ---- rules ----
+    def _rule_skills(self, description: str) -> list[SkillDetail]:
+        if not description:
+            return []
+        lines = split_lines(description)
+        out: list[SkillDetail] = []
+        for m in self.spacy.extract(description):
+            canonical, category = self.lookup.get(m.name.lower(), (m.name, getattr(m, "category", "") or "uncategorized"))
+            out.append(SkillDetail(
+                name=canonical,
+                category=category or "uncategorized",
+                requirement=level_at(lines, getattr(m, "start", -1)),
+                confidence=1.0,
+                sources=["spacy"],
+            ))
+        return out
+
+    @staticmethod
+    def _llm_reasons(skills: list[SkillDetail], facts: JobFacts) -> list[str]:
+        reasons = []
+        if not skills:
+            reasons.append("no skills found")
+        else:
+            unspecified = sum(1 for s in skills if s.requirement == UNSPECIFIED)
+            if unspecified / len(skills) > UNSPECIFIED_SHARE_FOR_LLM:
+                reasons.append("skills without level")
+        if facts.exp_min_years is None and facts.exp_max_years is None:
+            reasons.append("no experience range")
+        # Missing CTC alone does not trigger a call: most posts don't state it,
+        # and the LLM can't find what isn't there.
+        return reasons
+
+    # ---- merging ----
+    def _merge_llm_skills(self, rule_skills: list[SkillDetail], llm_skills) -> list[SkillDetail]:
+        merged: dict[str, SkillDetail] = {s.name.lower(): s for s in rule_skills}
+        for s in llm_skills:
+            raw = s.name.strip()
+            canonical, category = self.lookup.get(raw.lower(), (raw, "uncategorized"))
+            level = getattr(s.level, "value", s.level)
+            existing = merged.get(canonical.lower())
+            if existing is None:
+                merged[canonical.lower()] = SkillDetail(
+                    name=canonical, category=category, requirement=level,
+                    confidence=s.confidence, sources=["llm"], evidence=s.evidence,
+                )
+            else:
+                # A level from the posting's own section headings wins over the LLM's.
+                if existing.requirement == UNSPECIFIED and level != UNSPECIFIED:
+                    existing.requirement = level
+                existing.evidence = existing.evidence or s.evidence
+                if "llm" not in existing.sources:
+                    existing.sources.append("llm")
+        order = {"mandatory": 0, "preferred": 1, "optional": 2, UNSPECIFIED: 3}
+        return sorted(merged.values(), key=lambda s: (order.get(s.requirement, 3), s.name.lower()))
+
+    @staticmethod
+    def _merge_facts(facts: JobFacts, llm_facts) -> JobFacts:
+        if llm_facts is None:
+            return facts
+        for name in ("ctc_min_lpa", "ctc_max_lpa", "exp_min_years", "exp_max_years",
+                     "notice_period_days", "work_mode"):
+            if getattr(facts, name) is None and getattr(llm_facts, name, None) is not None:
+                setattr(facts, name, getattr(llm_facts, name))
+        return facts

@@ -1,0 +1,94 @@
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+from ingest.models import RawJob
+from skill_schema import ExtractedFacts, ExtractedSkill
+
+
+@dataclass
+class Match:
+    name: str
+    category: str
+    start: int
+
+
+class FakeSpacy:
+    def __init__(self, vocab):
+        self.vocab = vocab
+
+    def extract(self, text):
+        out = []
+        for name in self.vocab:
+            i = text.find(name)
+            if i >= 0:
+                out.append(Match(name, "core", i))
+        return sorted(out, key=lambda m: m.start)
+
+
+class FakeLLM:
+    def __init__(self, skills=(), facts=None, status="ok", cached=False):
+        self.skills = list(skills)
+        self.facts = facts
+        self.status = status
+        self.cached = cached
+        self.calls = 0
+        self.requests = []
+
+    def extract(self, description, known_skills=None, missing_facts=None):
+        self.requests.append({"known": known_skills, "missing": missing_facts})
+        if not self.cached:
+            self.calls += 1
+        return SimpleNamespace(skills=self.skills, facts=self.facts, status=self.status,
+                               warnings=[], model="fake-model", cached=self.cached)
+
+
+def skill(name, level="mandatory", evidence="x", confidence=0.9):
+    return ExtractedSkill(name=name, level=level, evidence=evidence, confidence=confidence)
+
+
+def facts(**kw):
+    return ExtractedFacts(**kw)
+
+
+def raw_job(i="1", provider="greenhouse", **kw):
+    base = dict(provider=provider, source_job_id=str(i), title=f"Engineer {i}", company="Acme",
+                company_key="acme", url=f"https://example.com/{i}", location="Bengaluru, India",
+                description_html="<h2>Requirements</h2><ul><li>Python</li></ul><p>5+ years of experience</p>")
+    base.update(kw)
+    return RawJob(**base)
+
+
+class FakeStore:
+    def __init__(self, existing=(), dedup=None, fail_save=False):
+        self.rows = {}
+        self.existing = set(existing)
+        self.dedup = dict(dedup or {})
+        self.fail_save = fail_save
+        self.saves = []
+        self.seen = []
+        self.closed = []
+        self.runs = []
+
+    def existing_ids(self, ids):
+        return {i for i in ids if i in self.existing or i in self.rows}
+
+    def active_by_dedup_key(self, keys):
+        return {k: v for k, v in self.dedup.items() if k in keys}
+
+    def save(self, rows):
+        from ingest.store import StoreError
+        if self.fail_save:
+            raise StoreError("db down")
+        self.saves.append(len(rows))
+        for r in rows:
+            self.rows[r["job_id"]] = r
+
+    def mark_seen(self, ids, seen_at):
+        self.seen.extend(ids)
+
+    def close_missing(self, provider, key, run_started):
+        self.closed.append((provider, key))
+        return 0
+
+    def record_run(self, summary):
+        self.runs.append(summary)

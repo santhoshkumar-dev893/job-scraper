@@ -18,6 +18,7 @@ from typing import Optional, Set, Dict, Tuple, List, TYPE_CHECKING
 from models import MatchResult, SkillMatch, MatchPath, DataQuality
 from spacy_extractor import SpacySkillExtractor
 from llm_skill_extractor import LLMSkillExtractor
+from extraction_cache import shared_cache
 from skill_discovery import extract_discovered_skills_from_llm_output
 
 if TYPE_CHECKING:
@@ -72,7 +73,8 @@ class JobScorer:
         self.skill_discovery = skill_discovery
         self.section_splitter = SectionSplitter()
         self.spacy_extractor = SpacySkillExtractor(self.skill_manager.get_all_skills())
-        self.llm_extractor = LLMSkillExtractor()
+        # Shared cache: a job's description is sent to the LLM once, not once per user.
+        self.llm_extractor = LLMSkillExtractor(cache=shared_cache())
         self.ats_threshold = ats_threshold
         
         # Normalize profile skills to lowercase for comparison
@@ -108,10 +110,6 @@ class JobScorer:
         """
         log.info(f"Starting job scoring for job_id={job_id}")
         
-        # Track jobs processed for cache revalidation
-        if hasattr(self.llm_extractor, 'cache_manager'):
-            self.llm_extractor.cache_manager.record_job_processed()
-        
         # Stage 1: Heuristic Skill Extraction
         heuristic_skills = self._extract_heuristic_skills(job_description)
         log.debug(f"Heuristic extracted {len(heuristic_skills)} skills")
@@ -130,13 +128,6 @@ class JobScorer:
         
         # Final confidence score
         result.confidence_score = self._calculate_confidence(result)
-        
-        # Print cache stats periodically
-        if hasattr(self.llm_extractor, 'cache_manager'):
-            if self.llm_extractor.cache_manager.jobs_processed % 100 == 0 and \
-               self.llm_extractor.cache_manager.jobs_processed > 0:
-                stats = self.llm_extractor.get_cache_stats()
-                log.info(f"Cache Stats: {stats}")
         
         log.info(f"score {result}")
         log.info(f"Job scoring complete: job_id={job_id}, score={result.ats_score}%, gate={result.gate_passed}")
