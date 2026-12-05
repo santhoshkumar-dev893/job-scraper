@@ -1,0 +1,89 @@
+"""
+Settings for the ingest pipeline, read from environment variables.
+
+Nothing here connects to a database or an API, so importing it is always safe.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+
+# Bump this when the extraction prompt or rules change in a way that should
+# invalidate cached extractions. It is part of the extraction cache key.
+EXTRACTION_VERSION = "2026-12-04.1"
+
+
+def _int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    return int(raw) if raw not in (None, "") else default
+
+
+def _float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    return float(raw) if raw not in (None, "") else default
+
+
+def _list(name: str, default: list[str]) -> list[str]:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+@dataclass(frozen=True)
+class Settings:
+    # --- Database ---
+    supabase_url: str | None = field(default_factory=lambda: os.environ.get("SUPABASE_URL"))
+    supabase_key: str | None = field(default_factory=lambda: os.environ.get("SUPABASE_SERVICE_ROLE_KEY"))
+    jobs_table: str = "jobs"
+
+    # --- HTTP ---
+    # Identify the crawler honestly. Set INGEST_USER_AGENT to include a contact URL or email.
+    user_agent: str = field(default_factory=lambda: os.environ.get(
+        "INGEST_USER_AGENT", "SetuHireJobsBot/1.0 (+https://setuhire.com/bot)"
+    ))
+    http_timeout_s: float = field(default_factory=lambda: _float("INGEST_HTTP_TIMEOUT_SECONDS", 30.0))
+    http_max_retries: int = field(default_factory=lambda: _int("INGEST_HTTP_MAX_RETRIES", 3))
+    # Minimum gap between two requests to the same host.
+    per_host_interval_s: float = field(default_factory=lambda: _float("INGEST_PER_HOST_INTERVAL_SECONDS", 1.0))
+
+    # --- What to ingest ---
+    companies_file: Path = field(default_factory=lambda: Path(
+        os.environ.get("INGEST_COMPANIES_FILE", str(PACKAGE_DIR / "companies.json"))
+    ))
+    # Only jobs located in these countries are kept (matched against location text).
+    countries: list[str] = field(default_factory=lambda: _list("INGEST_COUNTRIES", ["India"]))
+
+    # --- Adzuna (licensed aggregator API, optional) ---
+    adzuna_app_id: str | None = field(default_factory=lambda: os.environ.get("ADZUNA_APP_ID"))
+    adzuna_app_key: str | None = field(default_factory=lambda: os.environ.get("ADZUNA_APP_KEY"))
+    adzuna_country: str = field(default_factory=lambda: os.environ.get("ADZUNA_COUNTRY", "in"))
+    adzuna_queries: list[str] = field(default_factory=lambda: _list(
+        "ADZUNA_QUERIES",
+        ["software engineer", "backend engineer", "frontend engineer", "data engineer",
+         "product manager", "devops engineer", "machine learning engineer"],
+    ))
+    adzuna_locations: list[str] = field(default_factory=lambda: _list("ADZUNA_LOCATIONS", ["Bangalore"]))
+    adzuna_max_days_old: int = field(default_factory=lambda: _int("ADZUNA_MAX_DAYS_OLD", 2))
+    adzuna_max_pages: int = field(default_factory=lambda: _int("ADZUNA_MAX_PAGES", 3))
+
+    # --- Run behaviour ---
+    save_batch_size: int = field(default_factory=lambda: _int("INGEST_SAVE_BATCH_SIZE", 10))
+    max_new_jobs_per_run: int = field(default_factory=lambda: _int("INGEST_MAX_NEW_JOBS_PER_RUN", 500))
+    # The run exits non-zero when more than this share of sources fail.
+    max_source_failure_ratio: float = field(default_factory=lambda: _float("INGEST_MAX_SOURCE_FAILURE_RATIO", 0.5))
+
+    # --- LLM ---
+    llm_enabled: bool = field(default_factory=lambda: os.environ.get("INGEST_LLM_ENABLED", "true").lower() == "true")
+    llm_max_calls_per_run: int = field(default_factory=lambda: _int("INGEST_LLM_MAX_CALLS_PER_RUN", 300))
+
+
+def load() -> Settings:
+    return Settings()

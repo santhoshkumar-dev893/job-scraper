@@ -1,0 +1,24 @@
+"""Job sources. Every source here uses a public or licensed API; none scrape sites whose terms forbid it."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from ingest.sources.base import Company, FetchResult, Source
+
+ATS_PROVIDERS = ("greenhouse", "lever", "ashby")
+
+
+def load_companies(path: Path) -> list[Company]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    companies = []
+    for entry in data.get("companies", []):
+        if entry.get("enabled", True) is False:
+            continue
+        if entry.get("ats") not in ATS_PROVIDERS:
+            raise ValueError(f"companies.json: unknown ats {entry.get('ats')!r} for {entry.get('name')!r}")
+        companies.append(Company(name=entry["name"], ats=entry["ats"], slug=entry["slug"], note=entry.get("note")))
+    return companies
+
+
+__all__ = ["Company", "FetchResult", "Source", "load_companies", "ATS_PROVIDERS"]

@@ -1,0 +1,90 @@
+name: Daily Job Ingest
+
+on:
+  schedule:
+    - cron: "30 0 * * *"   # 06:00 IST
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Sources to ingest"
+        required: false
+        default: "all"
+        type: choice
+        options: [all, ats, adzuna]
+      limit:
+        description: "Maximum new jobs to store (blank = default)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Fetch and enrich only; write nothing"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  issues: write
+
+# One ingest at a time. A new run waits for the previous one instead of overlapping.
+concurrency:
+  group: job-ingest
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run ingest
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          INGEST_USER_AGENT: ${{ vars.INGEST_USER_AGENT }}
+          PYTHONUNBUFFERED: "1"
+          SOURCE: ${{ github.event.inputs.source || 'all' }}
+          LIMIT: ${{ github.event.inputs.limit }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          mkdir -p logs
+          args=(run --source "$SOURCE")
+          if [ -n "$LIMIT" ]; then args+=(--limit "$LIMIT"); fi
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          set -o pipefail
+          python -m ingest "${args[@]}" 2>&1 | tee logs/ingest.log
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ingest-logs-${{ github.run_number }}
+          path: logs/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Open an issue on failure
+        if: failure() && github.event_name == 'schedule'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `Job ingest failed - ${new Date().toISOString().slice(0, 10)}`,
+              body: `The daily job ingest failed. Logs: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              labels: ['automation', 'bug'],
+            })

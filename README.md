@@ -1,10 +1,10 @@
 # Job Scraper & Application Assistant
 
-This project is a comprehensive suite of tools designed to automate and enhance the job searching process, primarily focusing on LinkedIn and CareersFuture. It scrapes job postings, parses resumes, scores job suitability against a candidate's resume, manages job application statuses, and can even generate custom PDF resumes. The system leverages AI (Fireworks AI, Google Gemini, OpenAI, Claude, etc.) for advanced text processing and Supabase for data storage.
+This project is a comprehensive suite of tools designed to automate and enhance the job searching process, for jobs in India. It ingests job postings from public and licensed job APIs, parses resumes, scores job suitability against a candidate's resume, manages job application statuses, and can even generate custom PDF resumes. The system leverages AI (Fireworks AI, Google Gemini, OpenAI, Claude, etc.) for advanced text processing and Supabase for data storage.
 
 ## Features
 
-- **Job Scraping**: Automatically scrapes job postings from LinkedIn and CareersFuture. ([scraper.py](scraper.py))
+- **Job Ingest**: Reads open jobs from company job boards on Greenhouse, Lever and Ashby (their public job-board APIs) and, optionally, the Adzuna job search API. Extracts skills with requirement levels, CTC (₹ LPA), experience, notice period, city and work mode, using rules first and the LLM only for gaps. See [docs/INGEST.md](docs/INGEST.md). ([ingest/](ingest/))
 - **Resume Parsing**:
   - Extracts text from PDF resumes using `pdfplumber`. ([resume_parser.py](resume_parser.py))
   - Uses AI to parse resume text into structured data and saves it securely to Supabase.
@@ -12,8 +12,7 @@ This project is a comprehensive suite of tools designed to automate and enhance 
 - **Universal LLM Support**: Supports 400+ model providers (Fireworks AI, Gemini, OpenAI, Anthropic, Groq, Ollama, etc.) via a unified LiteLLM abstraction layer. ([llm_client.py](llm_client.py))
 - **Job Management**:
   - Tracks the status of job applications.
-  - Marks old or inactive jobs as expired.
-  - Periodically checks if active jobs are still available. ([job_manager.py](job_manager.py))
+  - Closes jobs that leave their company's job board, and expires old search results. Rows are kept, never deleted. ([job_manager.py](job_manager.py))
 - **Data Storage**: Uses Supabase to store job data, resume details, and application statuses. ([supabase_utils.py](supabase_utils.py))
 - **Custom PDF Resume Generation**: Generates ATS-friendly PDF resumes from structured resume data. ([pdf_generator.py](pdf_generator.py))
 - **AI-Powered Text Personalization**: Tailors resume summaries and bullet points specifically for top-matching jobs. ([custom_resume_generator.py](custom_resume_generator.py))
@@ -104,6 +103,7 @@ In your forked GitHub repository:
 | `SUPABASE_URL` | **Yes** | Your Supabase Project URL | `https://abcdefghijkl.supabase.co` |
 | `SUPABASE_SERVICE_ROLE_KEY` | **Yes** | Your Supabase Secret / Service Role Key | `sb_secret_...` |
 | `FIREWORKS_API_KEY` | If using Fireworks | Your Fireworks AI API key | `fw_...` |
+| `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` | Optional | Adzuna API credentials from developer.adzuna.com; enables the Adzuna source | |
 | `LLM_API_KEY` | If using Gemini/other | Your primary LLM API key | `AIzaSy...` |
 | `OPENAI_API_KEY` | Optional | OpenAI API key (if using GPT models) | `sk-...` |
 | `ANTHROPIC_API_KEY`| Optional | Anthropic API key (if using Claude) | `sk-ant-...` |
@@ -134,26 +134,14 @@ In your forked GitHub repository:
 
 ---
 
-### Step 8: Customize Job Search Preferences ([`config.py`](config.py))
+### Step 8: Choose Which Companies to Ingest
 
-Edit [`config.py`](config.py) directly on GitHub or locally to configure the jobs you are looking for:
+1. Run [`supabase_setup/ingest_v2.sql`](supabase_setup/ingest_v2.sql) in the Supabase SQL editor (adds the ingest columns and tables).
+2. Edit [`ingest/companies.json`](ingest/companies.json): one entry per company with its ATS (`greenhouse`, `lever` or `ashby`) and board slug (the name in its careers URL, e.g. `jobs.lever.co/<slug>`).
+3. Run the **Check Company Job Boards** workflow (or `python -m ingest check-companies`) and fix or disable any slug reported as not found.
+4. Optional: add the Adzuna secrets above, and set `ADZUNA_QUERIES` / `ADZUNA_LOCATIONS` as repository variables to change the searches.
 
-```python
-# --- Search Configuration ---
-LINKEDIN_SEARCH_QUERIES = ["Software Engineer", "Full Stack Developer"]  # Your job titles
-LINKEDIN_LOCATION = "Singapore"                                          # Target city/country
-LINKEDIN_GEO_ID = 102454443                                              # Singapore: 102454443, Dubai: 100205264, US: 103644278
-LINKEDIN_JOB_TYPE = "F"                                                  # F=Full-time, C=Contract, P=Part-time, I=Internship
-LINKEDIN_JOB_POSTING_DATE = "r86400"                                     # r86400=Past 24h, r604800=Past week
-
-# --- Which Platforms to Scrape ---
-SCRAPING_SOURCES = ["linkedin", "careers_future"]  # Both platforms are supported!
-
-# --- LLM Model Selection ---
-LLM_MODEL = "accounts/fireworks/models/glm-5p3-flash"  # Or "gemini", "openai/gpt-4o-mini", etc.
-```
-
-Commit your changes to [`config.py`](config.py).
+Other settings (limits, LLM budget, user agent) are environment variables listed in [`ingest/settings.py`](ingest/settings.py).
 
 ---
 
@@ -162,9 +150,10 @@ Commit your changes to [`config.py`](config.py).
 1. In your forked repository, click the **Actions** tab.
 2. If GitHub displays a banner saying *"Workflows aren’t running on this forked repository"*, click **"Enable Actions on this repository"**.
 3. The automated background workflows will now run on a schedule:
-   - **`Daily Job Scraper`** (`scrape_jobs.yml`): Runs twice daily at 11:30 AM SGT (`30 3 * * *`) and 7:00 PM SGT (`0 11 * * *`) to capture both morning and end-of-day postings.
+   - **`Daily Job Ingest`** (`ingest.yml`): Runs daily at 06:00 IST. Fails visibly (and opens an issue) if the database is unreachable or most sources fail.
+   - **`Check Company Job Boards`** (`check_companies.yml`): Weekly check that every board slug still resolves.
    - **`Job Scorer`** (`score_jobs.yml`): Runs every 4 hours to score unscored jobs against your resume (0–100) in batches of 10 (`JOBS_TO_SCORE_PER_RUN = 10`).
-   - **`Daily Job Manager`** (`job_manager.yml`): Runs daily to mark jobs older than 30 days as expired and check if postings are still active.
+   - **`Daily Job Housekeeping`** (`job_manager.yml`): Runs daily to close jobs no longer listed on their board and expire search results older than 30 days. Nothing is deleted.
    - **`Resume Customization`** (`hourly_resume_customization.yml`): Runs every 3 hours (`0 */3 * * *`) to generate custom tailored resumes (2 per run) for jobs with `resume_score >= 70`.
 
 ---
@@ -209,8 +198,8 @@ If you prefer to run or test the Python scripts on your local machine:
 
 1. **Clone your repository locally:**
    ```bash
-   git clone https://github.com/<your-username>/linkedin-jobs-scrapper.git
-   cd linkedin-jobs-scrapper
+   git clone https://github.com/<your-username>/job-scraper.git
+   cd job-scraper
    ```
 2. **Create and activate a virtual environment:**
    ```bash
@@ -233,7 +222,8 @@ If you prefer to run or test the Python scripts on your local machine:
    ```
 5. **Run any script directly:**
    ```bash
-   python scraper.py        # Scrapes new jobs
+   python -m ingest run --dry-run   # Fetch and enrich jobs, write nothing
+   python -m ingest run             # Ingest new jobs
    python resume_parser.py  # Parses your resume PDF from Supabase
    python score_jobs.py     # Scores jobs against your resume
    python job_manager.py    # Manages expiration and active status
@@ -249,22 +239,24 @@ If you prefer to run or test the Python scripts on your local machine:
 │   ├── hourly_resume_customization.yml
 │   ├── job_manager.yml
 │   ├── parse_resume.yml
-│   ├── score_jobs.yml
-│   └── scrape_jobs.yml
+│   ├── check_companies.yml
+│   ├── ingest.yml
+│   └── score_jobs.yml
 ├── config.py                   # Job search parameters & LLM configurations
 ├── custom_resume_generator.py  # Generates tailored resumes for top-scored jobs
-├── job_manager.py              # Manages job statuses & expires old jobs
+├── extraction_cache.py         # Caches LLM extraction per job description
+├── ingest/                     # Job ingest: sources, rules, enrichment, storage
+├── job_manager.py              # Closes unlisted jobs & expires old ones (soft)
 ├── llm_client.py               # Universal LLM client (LiteLLM) with rate limiting
 ├── models.py                   # Pydantic models for structured resume & job validation
 ├── pdf_generator.py            # Generates ATS-friendly PDF resumes (ReportLab)
 ├── requirements.txt            # Python dependencies
 ├── resume_parser.py            # Extracts text from resume PDF & parses with AI
 ├── score_jobs.py               # Evaluates job suitability against candidate profile
-├── scraper.py                  # Core scraping engine (LinkedIn & CareersFuture)
 ├── supabase_setup/
-│   └── init.sql                # Complete database schema & storage setup
-├── supabase_utils.py           # Database & Storage helper functions
-└── user_agents.py              # Modern browser User-Agent rotation pool
+│   ├── init.sql                # Complete database schema & storage setup
+│   └── ingest_v2.sql           # Ingest columns, extraction cache, run log
+└── supabase_utils.py           # Database & Storage helper functions
 ```
 
 ## Contributing
@@ -277,4 +269,4 @@ This project is licensed under the MIT License. See the [LICENSE](LICENSE) file 
 
 ## Disclaimer
 
-This tool is created for educational and personal career-search purposes. Please ensure your scraping frequency adheres to platform policies and respect rate limits.
+Only use job sources whose terms allow it. The bundled sources are public job-board APIs that companies publish for sharing (Greenhouse, Lever, Ashby) and Adzuna's licensed API; always link users to the original posting, and check each provider's current terms before commercial use. This project does not scrape LinkedIn or other sites that forbid it.

@@ -1,0 +1,155 @@
+"""
+Database access for ingest. Every write either succeeds or raises StoreError:
+nothing is swallowed, so a failed save fails the run instead of losing jobs quietly.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterable, TypeVar
+
+from ingest.models import Extraction, RawJob
+from ingest.settings import EXTRACTION_VERSION
+from ingest.text import content_hash, dedup_key
+
+log = logging.getLogger(__name__)
+
+T = TypeVar("T")
+CHUNK = 200            # ids per IN (...) query; keeps URLs well under PostgREST limits
+WRITE_ATTEMPTS = 3
+
+
+class StoreError(Exception):
+    pass
+
+
+def _chunks(items: list[T], size: int = CHUNK) -> Iterable[list[T]]:
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def to_row(job: RawJob, description: str, extraction: Extraction, seen_at: datetime) -> dict[str, Any]:
+    f = extraction.facts
+    return {
+        "job_id": job.job_id,
+        "provider": job.provider,
+        "source_job_id": job.source_job_id,
+        "company_key": job.company_key,
+        "company": job.company,
+        "job_title": job.title,
+        "location": job.location,
+        "city": f.city,
+        "cities": f.cities,
+        "work_mode": f.work_mode,
+        "description": description,
+        "apply_url": job.url,
+        "posted_at": job.posted_at.isoformat() if job.posted_at else None,
+        "department": job.department,
+        "employment_type": job.employment_type,
+        "ctc_min_lpa": f.ctc_min_lpa,
+        "ctc_max_lpa": f.ctc_max_lpa,
+        "exp_min_years": f.exp_min_years,
+        "exp_max_years": f.exp_max_years,
+        "notice_period_days": f.notice_period_days,
+        # `skills` keeps the old shape (list of names) for existing readers.
+        "skills": [s.name for s in extraction.skills],
+        "skills_detail": [s.to_dict() for s in extraction.skills],
+        "extraction_status": extraction.status,
+        "extraction_model": extraction.model,
+        "extraction_version": EXTRACTION_VERSION,
+        "content_hash": content_hash(description),
+        "dedup_key": dedup_key(job.company, job.title, f.city),
+        "is_active": True,
+        "last_seen_at": seen_at.isoformat(),
+    }
+
+
+class JobStore:
+    def __init__(self, client, table: str = "jobs", sleep: Callable[[float], None] = time.sleep):
+        self.client = client
+        self.table = table
+        self._sleep = sleep
+
+    @classmethod
+    def from_settings(cls, settings) -> "JobStore":
+        if not settings.supabase_url or not settings.supabase_key:
+            raise StoreError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set")
+        from supabase import create_client
+        return cls(create_client(settings.supabase_url, settings.supabase_key), settings.jobs_table)
+
+    def _run(self, what: str, fn: Callable[[], Any]) -> Any:
+        last: Exception | None = None
+        for attempt in range(1, WRITE_ATTEMPTS + 1):
+            try:
+                return fn()
+            except Exception as e:  # noqa: BLE001 - re-raised below as StoreError
+                last = e
+                if attempt < WRITE_ATTEMPTS:
+                    delay = 2.0 * attempt
+                    log.warning("%s failed (attempt %d/%d): %s; retrying in %.0fs",
+                                what, attempt, WRITE_ATTEMPTS, e, delay)
+                    self._sleep(delay)
+        raise StoreError(f"{what} failed after {WRITE_ATTEMPTS} attempts: {last}") from last
+
+    # ---- reads ----
+    def existing_ids(self, job_ids: list[str]) -> set[str]:
+        """Which of these job ids are already stored. Queries only these ids, not the whole table."""
+        found: set[str] = set()
+        for chunk in _chunks(sorted(set(job_ids))):
+            resp = self._run("existing_ids", lambda c=chunk: self.client.table(self.table)
+                             .select("job_id").in_("job_id", c).execute())
+            found.update(row["job_id"] for row in resp.data or [])
+        return found
+
+    def active_by_dedup_key(self, keys: list[str]) -> dict[str, str]:
+        """dedup_key -> job_id for active, canonical jobs with these keys."""
+        out: dict[str, str] = {}
+        for chunk in _chunks(sorted(set(keys))):
+            resp = self._run("active_by_dedup_key", lambda c=chunk: self.client.table(self.table)
+                             .select("job_id, dedup_key").in_("dedup_key", c)
+                             .eq("is_active", True).is_("duplicate_of", "null").execute())
+            for row in resp.data or []:
+                out.setdefault(row["dedup_key"], row["job_id"])
+        return out
+
+    # ---- writes ----
+    def save(self, rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            return
+        self._run(f"save {len(rows)} jobs", lambda: self.client.table(self.table)
+                  .upsert(rows, on_conflict="job_id").execute())
+        log.info("Saved %d jobs", len(rows))
+
+    def mark_seen(self, job_ids: list[str], seen_at: datetime) -> None:
+        """Record that these jobs are still listed. Reopens jobs that had been closed."""
+        for chunk in _chunks(sorted(set(job_ids))):
+            self._run("mark_seen", lambda c=chunk: self.client.table(self.table)
+                      .update({"last_seen_at": seen_at.isoformat(), "is_active": True, "closed_at": None})
+                      .in_("job_id", c).execute())
+
+    def close_missing(self, provider: str, company_key: str, run_started: datetime) -> int:
+        """Soft-close jobs of one board that were not in this run's complete feed.
+
+        Rows are kept (is_active=false), so users' saved and applied jobs stay intact.
+        """
+        resp = self._run("close_missing", lambda: self.client.table(self.table)
+                         .update({"is_active": False, "job_state": "closed", "closed_at": now_utc().isoformat()})
+                         .eq("provider", provider).eq("company_key", company_key)
+                         .eq("is_active", True).lt("last_seen_at", run_started.isoformat())
+                         .execute())
+        closed = len(resp.data or [])
+        if closed:
+            log.info("%s/%s: closed %d jobs no longer listed", provider, company_key, closed)
+        return closed
+
+    def record_run(self, summary: dict[str, Any]) -> None:
+        """Best-effort run log for monitoring. Failure here does not fail the run."""
+        try:
+            self.client.table("ingest_runs").insert(summary).execute()
+        except Exception as e:  # noqa: BLE001
+            log.warning("Could not record ingest run summary: %s", e)

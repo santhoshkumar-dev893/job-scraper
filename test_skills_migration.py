@@ -164,17 +164,21 @@ def test_skill_extraction_service(skill_manager, extractor):
 
 
 def test_scraper_initialization():
-    """Test that scraper.py can initialize with new skill system"""
+    """Test that the ingest enricher can initialize with the database-backed skill system"""
     logger.info("\n" + "="*80)
     logger.info("TEST 5: Scraper Initialization")
     logger.info("="*80)
     
     try:
         # Import after all other tests to verify dependencies work
-        import scraper
-        
-        logger.info("✓ scraper.py imported successfully")
-        logger.info(f"✓ skill_service initialized: {scraper.skill_service}")
+        from ingest.enrich import Enricher
+        from spacy_extractor import SpacySkillExtractor
+        import supabase_utils
+        from skills_manager import SkillManager
+
+        manager = SkillManager(supabase_utils.supabase)
+        enricher = Enricher(SpacySkillExtractor(manager.get_all_skills()), manager.build_canonical_lookup())
+        logger.info(f"✓ ingest Enricher initialized: {enricher}")
         
         return True
         
