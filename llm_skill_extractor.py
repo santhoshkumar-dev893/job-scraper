@@ -49,6 +49,7 @@ MAX_OUTPUT_TOKENS = config.MAX_OUTPUT_TOKENS
 REQUEST_TIMEOUT_S = config.LLM_TIMEOUT_SECONDS
 
 litellm.drop_params = True  # ignore params the provider doesn't support
+litellm.suppress_debug_info = True  # no "Give Feedback / Get Help" banner on every error
 
 # Errors worth retrying: transient provider or network problems.
 RETRYABLE_ERRORS = (
@@ -151,6 +152,25 @@ def _wait_seconds(attempt: int) -> float:
     return base + random.uniform(0, 3)
 
 
+_SECRET_RE = re.compile(r"(fw_|sk-|sk-ant-|gsk_|AIza)[A-Za-z0-9_\-]{8,}")
+
+
+def describe_error(e: Exception) -> str:
+    """Short, key-free description of a provider error for logs."""
+    status = getattr(e, "status_code", None)
+    msg = _SECRET_RE.sub(r"\1***", str(e)).replace("\n", " ")
+    msg = re.sub(r"\s+", " ", msg).strip()[:300]
+    return f"{type(e).__name__}{f' (HTTP {status})' if status else ''}: {msg}"
+
+
+# Errors that mean every later call will fail too (bad key, unknown model, no credit).
+FATAL_HINTS = re.compile(
+    r"\b(401|403|404)\b|unauthori[sz]ed|forbidden|invalid api key|authentication|"
+    r"model.*(not found|does not exist)|not found.*model|insufficient|quota|billing|credit",
+    re.IGNORECASE,
+)
+
+
 def _response_format() -> dict[str, Any]:
     return {
         "type": "json_schema",
@@ -171,6 +191,10 @@ class LLMSkillExtractor:
         self._sleep = sleep
         self.calls = 0          # real LLM requests made by this instance
         self.cache_hits = 0
+        self.last_error: str | None = None
+        # Set when the provider rejects us in a way retrying won't fix; callers stop calling.
+        self.fatal_error: str | None = None
+        self._use_json_schema = True
         log.info("LLMSkillExtractor initialized with model=%s", self.model)
 
     # ---- Public contract ----
@@ -186,6 +210,8 @@ class LLMSkillExtractor:
         """
         if not isinstance(description, str) or not description.strip():
             return ExtractionResult(status="skipped", warnings=["empty description"])
+        if self.fatal_error:
+            return ExtractionResult(status="failed", warnings=[f"llm disabled: {self.fatal_error}"], model=self.model)
 
         missing = sorted(set(missing_facts or []))
         known = []
@@ -237,8 +263,11 @@ class LLMSkillExtractor:
             {"role": "user", "content": prompt},
         ]
         validation_retries = 1
+        format_fallback_used = False
 
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        attempt = 0
+        while attempt < MAX_ATTEMPTS:
+            attempt += 1
             try:
                 self.calls += 1
                 response = self.completion_fn(
@@ -247,19 +276,33 @@ class LLMSkillExtractor:
                     api_key=self.api_key,
                     temperature=0,
                     max_tokens=MAX_OUTPUT_TOKENS,
-                    response_format=_response_format(),
+                    response_format=_response_format() if self._use_json_schema else {"type": "json_object"},
                     timeout=REQUEST_TIMEOUT_S,
                 )
             except RETRYABLE_ERRORS as e:
-                log.warning("LLM call failed (attempt %d/%d): %s", attempt, MAX_ATTEMPTS, e)
+                self.last_error = describe_error(e)
+                log.warning("LLM call failed (attempt %d/%d): %s", attempt, MAX_ATTEMPTS, self.last_error)
                 warnings.append(f"retryable error on attempt {attempt}")
                 if attempt == MAX_ATTEMPTS:
                     return None
                 self._sleep(_wait_seconds(attempt))
                 continue
             except Exception as e:  # noqa: BLE001
-                # Auth errors, bad requests, and unknown errors: retrying won't help.
-                log.error("LLM call failed, not retrying: %s", type(e).__name__)
+                self.last_error = describe_error(e)
+                # Some models reject json_schema output; fall back to plain JSON mode once.
+                if (self._use_json_schema and not format_fallback_used
+                        and re.search(r"response_format|json_schema|schema", str(e), re.I)):
+                    log.warning("Model rejected json_schema output (%s); retrying in JSON mode", self.last_error)
+                    self._use_json_schema = False
+                    format_fallback_used = True
+                    attempt -= 1
+                    continue
+                if FATAL_HINTS.search(str(e)) or getattr(e, "status_code", None) in (401, 403, 404):
+                    self.fatal_error = self.last_error
+                    log.error("LLM disabled for the rest of this run. Fix the key/model and rerun. Error: %s",
+                              self.last_error)
+                else:
+                    log.error("LLM call failed, not retrying: %s", self.last_error)
                 warnings.append("non-retryable provider error")
                 return None
 

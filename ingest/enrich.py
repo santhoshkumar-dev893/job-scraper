@@ -27,6 +27,8 @@ log = logging.getLogger(__name__)
 UNSPECIFIED = "unspecified"
 # Call the LLM when more than this share of found skills have no level.
 UNSPECIFIED_SHARE_FOR_LLM = 0.3
+# Stop calling the LLM for the rest of the run after this many failures in a row.
+MAX_CONSECUTIVE_LLM_FAILURES = 5
 
 
 class SkillMatcher(Protocol):
@@ -41,6 +43,7 @@ class EnrichStats:
     llm_skipped_rules_enough: int = 0
     llm_skipped_budget: int = 0
     llm_failed: int = 0
+    llm_disabled_reason: str | None = None
 
 
 class Enricher:
@@ -51,6 +54,7 @@ class Enricher:
         self.llm = llm
         self.llm_budget = llm_budget
         self.stats = EnrichStats()
+        self._consecutive_failures = 0
 
     def enrich(self, job: RawJob) -> tuple[str, Extraction]:
         description = html_to_markdown(job.description_html)
@@ -67,7 +71,7 @@ class Enricher:
         if not reasons:
             self.stats.llm_skipped_rules_enough += 1
             return description, extraction
-        if self.llm is None:
+        if self.llm is None or self.stats.llm_disabled_reason:
             extraction.status = "llm_disabled"
             return description, extraction
         if self.stats.llm_calls >= self.llm_budget:
@@ -84,7 +88,7 @@ class Enricher:
             result = self.llm.extract(description, known_skills=[s.name for s in skills], missing_facts=missing)
         except Exception:  # noqa: BLE001 - enrichment must not kill ingest
             log.exception("LLM extraction raised for %s", job.job_id)
-            self.stats.llm_failed += 1
+            self._record_failure("exception in extractor")
             extraction.status = "llm_failed"
             return description, extraction
 
@@ -96,14 +100,25 @@ class Enricher:
         extraction.model = getattr(result, "model", None)
         extraction.warnings.extend(result.warnings)
         if result.status not in ("ok", "partial"):
-            self.stats.llm_failed += 1
+            self._record_failure(getattr(self.llm, "fatal_error", None) or getattr(self.llm, "last_error", None))
             extraction.status = "llm_failed"
             return description, extraction
+        self._consecutive_failures = 0
 
         extraction.skills = self._merge_llm_skills(skills, result.skills)
         extraction.facts = self._merge_facts(facts, result.facts)
         extraction.status = "cached" if getattr(result, "cached", False) else f"llm_{result.status}"
         return description, extraction
+
+    def _record_failure(self, reason: str | None) -> None:
+        self.stats.llm_failed += 1
+        self._consecutive_failures += 1
+        fatal = getattr(self.llm, "fatal_error", None)
+        if fatal or self._consecutive_failures >= MAX_CONSECUTIVE_LLM_FAILURES:
+            self.stats.llm_disabled_reason = reason or "repeated failures"
+            log.error("Turning off LLM enrichment for this run after %d failure(s). Last error: %s. "
+                      "Jobs are still saved with rule-based results.",
+                      self._consecutive_failures, self.stats.llm_disabled_reason)
 
     # ---- rules ----
     def _rule_skills(self, description: str) -> list[SkillDetail]:

@@ -160,3 +160,31 @@ def test_api_key_matches_model_provider(monkeypatch):
     assert config.api_key_for_model("accounts/fireworks/models/x") == "fw"
     assert config.api_key_for_model("gemini/gemini-2.5-flash") == "gm"
     assert config.api_key_for_model("mistral/foo") == "generic"
+
+
+class FakeStatusError(Exception):
+    def __init__(self, msg, status):
+        super().__init__(msg)
+        self.status_code = status
+
+
+def test_auth_error_is_fatal_and_stops_further_calls():
+    ex, fn = make(FakeStatusError("Unauthorized: invalid api key fw_abcdefghijklmnop", 401))
+    assert ex.extract(DESC).status == "failed"
+    assert ex.fatal_error and "fw_***" in ex.fatal_error and "abcdefghijklmnop" not in ex.fatal_error
+    r = ex.extract(DESC + " other job")
+    assert r.status == "failed" and len(fn.calls) == 1
+
+
+def test_schema_rejection_falls_back_to_json_mode():
+    ex, fn = make(FakeStatusError("response_format json_schema is not supported for this model", 400), GOOD)
+    r = ex.extract(DESC)
+    assert r.status == "ok"
+    assert fn.calls[0]["response_format"]["type"] == "json_schema"
+    assert fn.calls[1]["response_format"] == {"type": "json_object"}
+
+
+def test_error_message_is_logged_not_just_type(caplog):
+    ex, _ = make(FakeStatusError("weird failure", 400))
+    ex.extract(DESC)
+    assert "weird failure" in caplog.text and "HTTP 400" in caplog.text

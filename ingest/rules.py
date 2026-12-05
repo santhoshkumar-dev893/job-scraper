@@ -34,6 +34,8 @@ _LAKH_SINGLE = re.compile(rf"(up\s*to|upto|max(?:imum)?|min(?:imum)?)?\s*{_CUR}{
 _RUPEE_RANGE = re.compile(r"(?:₹|rs\.?|inr)\s*([\d,]{6,})\s*(?:-|–|—|to)\s*(?:₹|rs\.?|inr)?\s*([\d,]{6,})", re.I)
 _RUPEE_SINGLE = re.compile(r"(?:₹|rs\.?|inr)\s*([\d,]{6,})", re.I)
 
+_RUPEE_BEFORE = re.compile(r"\s*(?:₹|rs\.?|inr)", re.I)
+
 MIN_LPA, MAX_LPA = 1.0, 500.0
 
 
@@ -59,6 +61,8 @@ def ctc_from_text(text: str) -> tuple[float | None, float | None]:
         # A bare "l" or "lakhs" needs a salary word nearby; "LPA" or "Cr" is enough on its own.
         if unit.lower() in ("l", "lakh", "lakhs", "lac", "lacs") and not _has_context(text, m.start()):
             continue
+        if unit.lower() == "l" and not _RUPEE_BEFORE.match(m.group(0)):
+            continue
         lo, hi = _to_lpa(float(m.group(1)), unit), _to_lpa(float(m.group(2)), unit)
         if lo > hi:
             lo, hi = hi, lo
@@ -75,6 +79,8 @@ def ctc_from_text(text: str) -> tuple[float | None, float | None]:
 
     for m in _LAKH_SINGLE.finditer(text):
         qualifier, value, unit = (m.group(1) or "").lower(), float(m.group(2)), m.group(3)
+        if unit.lower() == "l" and not _RUPEE_BEFORE.search(m.group(0)):
+            continue  # "10L" alone is too ambiguous (users, loans, litres)
         is_lpa = unit.lower().replace(".", "").startswith("lpa") or unit.lower().startswith("cr")
         if not is_lpa and not _has_context(text, m.start()):
             continue

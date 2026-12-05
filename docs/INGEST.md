@@ -50,6 +50,7 @@ Stored per job: `skills` (names, for existing readers), `skills_detail`
 - **Dedup.** Job ids are `<provider>:<source id>`, unique per source. Only the ids in the current feed are looked up, not the whole table. The same company, title and city from a second source is stored with `duplicate_of` pointing at the first; the app should filter `duplicate_of IS NULL`.
 - **Liveness.** After each complete ATS feed, that board's jobs not in the feed are soft-closed (`is_active=false`, `closed_at`). `job_manager.py` closes feed jobs unseen for 7 days and expires Adzuna results after 30 days. Nothing is deleted, so saved and applied jobs keep working.
 - **Polite HTTP.** Honest user agent (`INGEST_USER_AGENT`; include a contact URL), at least 1 second between requests to the same host, backoff on 429/5xx honouring `Retry-After`.
+- **LLM failures.** Errors are logged with their status and message (keys masked). A bad key, unknown model or billing error turns the LLM off for the rest of the run, as do 5 failures in a row; jobs are still saved with rule-based results and `extraction_status = llm_failed` / `llm_disabled`. If a model rejects JSON-schema output, the extractor falls back to plain JSON mode.
 - **Run log.** Each run writes counts to `ingest_runs` (jobs found, saved, closed, LLM calls, cache hits, errors) for monitoring.
 
 ## Commands
@@ -59,6 +60,7 @@ python -m ingest run                         # full run
 python -m ingest run --dry-run               # no database, print what would be saved
 python -m ingest run --source ats --company Sprinto --limit 5
 python -m ingest check-companies             # verify every board slug
+python -m ingest test-llm                     # one LLM call; prints the exact error if it fails
 pytest                                       # unit tests (no network, no database)
 ```
 

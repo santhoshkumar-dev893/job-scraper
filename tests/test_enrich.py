@@ -59,3 +59,22 @@ def test_cache_hits_do_not_count_against_budget():
 def test_no_llm_configured():
     _, ex = make(None).enrich(raw_job(description_html="<p>Python</p>"))
     assert ex.status == "llm_disabled"
+
+
+def test_llm_turned_off_after_repeated_failures():
+    from ingest.enrich import MAX_CONSECUTIVE_LLM_FAILURES
+    llm = FakeLLM(status="failed")
+    e = make(llm, budget=100)
+    for i in range(MAX_CONSECUTIVE_LLM_FAILURES + 5):
+        e.enrich(raw_job(i, description_html="<p>Python</p>"))
+    assert len(llm.requests) == MAX_CONSECUTIVE_LLM_FAILURES
+    assert e.stats.llm_disabled_reason
+
+
+def test_fatal_error_turns_llm_off_immediately():
+    llm = FakeLLM(status="failed")
+    llm.fatal_error = "AuthenticationError (HTTP 401)"
+    e = make(llm)
+    for i in range(3):
+        e.enrich(raw_job(i, description_html="<p>Python</p>"))
+    assert len(llm.requests) == 1 and "401" in e.stats.llm_disabled_reason
