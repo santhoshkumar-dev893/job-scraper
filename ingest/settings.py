@@ -60,6 +60,9 @@ class Settings:
     ))
     # Only jobs located in these countries are kept (matched against location text).
     countries: list[str] = field(default_factory=lambda: _list("INGEST_COUNTRIES", ["India"]))
+    # "tech" keeps only tech, data, product and product-design roles (see ingest/roles.py).
+    # "all" keeps every role. Empty counts as unset.
+    role_filter: str = field(default_factory=lambda: (os.environ.get("INGEST_ROLE_FILTER") or "tech").lower())
 
     # --- Adzuna (licensed aggregator API, optional) ---
     adzuna_app_id: str | None = field(default_factory=lambda: os.environ.get("ADZUNA_APP_ID"))

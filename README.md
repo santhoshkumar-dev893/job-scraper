@@ -136,7 +136,7 @@ In your forked GitHub repository:
 
 ### Step 8: Choose Which Companies to Ingest
 
-1. Run [`supabase_setup/ingest_v2.sql`](supabase_setup/ingest_v2.sql) in the Supabase SQL editor (adds the ingest columns and tables).
+1. Run [`supabase_setup/ingest_v2.sql`](supabase_setup/ingest_v2.sql) in the Supabase SQL editor (adds the ingest columns and tables), then `ingest_v2_1.sql` and `ingest_v2_2.sql` (run-log columns).
 2. Edit [`ingest/companies.json`](ingest/companies.json): one entry per company with its ATS (`greenhouse`, `lever` or `ashby`) and board slug (the name in its careers URL, e.g. `jobs.lever.co/<slug>`).
 3. Run the **Check Company Job Boards** workflow (or `python -m ingest check-companies`) and fix or disable any slug reported as not found.
 4. Optional: add the Adzuna secrets above, and set `ADZUNA_QUERIES` / `ADZUNA_LOCATIONS` as repository variables to change the searches.
