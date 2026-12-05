@@ -1,0 +1,43 @@
+name: CI
+
+# Runs on every pull request and on every push to main.
+# Branch protection on main should require the "tests" job to pass before merging.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install ruff
+
+      # Syntax errors, undefined names and unused imports in the maintained code.
+      # Older scripts are not linted yet; add them here as they are cleaned up.
+      - name: Lint
+        run: >
+          ruff check --select E9,F --target-version py313
+          ingest tests extraction_cache.py llm_skill_extractor.py job_manager.py skill_schema.py config.py
+
+      # Unit tests use no network, database or API keys.
+      - name: Unit tests
+        run: python -m pytest -q
