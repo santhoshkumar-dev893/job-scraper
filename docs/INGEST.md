@@ -53,6 +53,18 @@ Stored per job: `skills` (names, for existing readers), `skills_detail`
 - **LLM failures.** Errors are logged with their status and message (keys masked). A bad key, unknown model or billing error turns the LLM off for the rest of the run, as do 5 failures in a row; jobs are still saved with rule-based results and `extraction_status = llm_failed` / `llm_disabled`. If a model rejects JSON-schema output, the extractor falls back to plain JSON mode.
 - **Run log.** Each run writes counts to `ingest_runs` (jobs found, saved, closed, LLM calls, cache hits, errors) for monitoring.
 
+## Choosing the LLM
+
+Set `LLM_MODEL` (repository variable, or `.env` locally) and the matching key. The key is picked from the model's provider prefix.
+
+| Provider | `LLM_MODEL` example | Key secret |
+| --- | --- | --- |
+| Fireworks | `fireworks_ai/accounts/fireworks/models/glm-5p3-flash` | `FIREWORKS_API_KEY` |
+| Anthropic (Claude) | `anthropic/claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
+| Google Gemini | `gemini/gemini-2.5-flash` | `GEMINI_API_KEY` |
+
+Use a small, fast model: the task is extraction, not writing. Check that the key works with `python -m ingest test-llm`.
+
 ## Commands
 
 ```bash
