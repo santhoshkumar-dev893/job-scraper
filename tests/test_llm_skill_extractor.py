@@ -188,3 +188,38 @@ def test_error_message_is_logged_not_just_type(caplog):
     ex, _ = make(FakeStatusError("weird failure", 400))
     ex.extract(DESC)
     assert "weird failure" in caplog.text and "HTTP 400" in caplog.text
+
+
+def test_gemini_uses_json_mode_no_thinking_and_pacing():
+    sleeps = []
+    fn = Completion(GOOD, GOOD)
+    ex = LLMSkillExtractor(model="gemini/gemini-2.5-flash", api_key="k", completion_fn=fn,
+                           cache=MemoryCache(), sleep=sleeps.append)
+    ex.min_interval_s = 7
+    ex.extract(DESC, use_cache=False)
+    ex.extract(DESC, use_cache=False)
+    assert fn.calls[0]["response_format"] == {"type": "json_object"}
+    assert fn.calls[0]["reasoning_effort"] == "none"
+    assert len(sleeps) == 1 and 0 < sleeps[0] <= 7
+
+
+def test_daily_quota_is_fatal_without_retries():
+    err = litellm.RateLimitError("Quota exceeded for metric GenerateRequestsPerDayPerProjectPerModel",
+                                 llm_provider="gemini", model="m")
+    ex, fn = make(err, GOOD)
+    assert ex.extract(DESC).status == "failed"
+    assert ex.fatal_error and len(fn.calls) == 1
+
+
+def test_default_model_is_gemini_and_uses_gemini_key(monkeypatch):
+    import config
+    monkeypatch.setenv("GEMINI_API_KEY", "gm")
+    assert config.api_key_for_model("gemini/gemini-2.5-flash") == "gm"
+
+
+def test_empty_llm_enabled_env_means_enabled(monkeypatch):
+    from ingest.settings import Settings
+    monkeypatch.setenv("INGEST_LLM_ENABLED", "")
+    assert Settings().llm_enabled
+    monkeypatch.setenv("INGEST_LLM_ENABLED", "false")
+    assert not Settings().llm_enabled

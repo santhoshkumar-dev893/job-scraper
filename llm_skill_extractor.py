@@ -171,6 +171,10 @@ FATAL_HINTS = re.compile(
 )
 
 
+# Free-tier per-day quota messages (Gemini: "GenerateRequestsPerDayPerProjectPerModel").
+DAILY_QUOTA_HINTS = re.compile(r"per ?day|perday|daily (limit|quota)", re.IGNORECASE)
+
+
 def _response_format() -> dict[str, Any]:
     return {
         "type": "json_schema",
@@ -194,7 +198,13 @@ class LLMSkillExtractor:
         self.last_error: str | None = None
         # Set when the provider rejects us in a way retrying won't fix; callers stop calling.
         self.fatal_error: str | None = None
-        self._use_json_schema = True
+        self.is_gemini = self.model.startswith(("gemini/", "vertex_ai/"))
+        # Gemini's schema mode rejects parts of pydantic's JSON schema ($defs, anyOf), so use
+        # plain JSON mode there; the schema is in the prompt and output is validated anyway.
+        self._use_json_schema = not self.is_gemini
+        # Free tiers allow only a few requests per minute; keep a gap between calls.
+        self.min_interval_s = config.LLM_MIN_INTERVAL_SECONDS
+        self._last_call_at: float | None = None
         log.info("LLMSkillExtractor initialized with model=%s", self.model)
 
     # ---- Public contract ----
@@ -256,6 +266,13 @@ class LLMSkillExtractor:
         return result
 
     # ---- Internals ----
+    def _pace(self) -> None:
+        if self.min_interval_s > 0 and self._last_call_at is not None:
+            wait = self.min_interval_s - (time.monotonic() - self._last_call_at)
+            if wait > 0:
+                self._sleep(wait)
+        self._last_call_at = time.monotonic()
+
     def _call_model(self, prompt: str, warnings: list[str]) -> SkillExtraction | None:
         schema = json.dumps(SkillExtraction.model_json_schema())
         messages = [
@@ -268,9 +285,12 @@ class LLMSkillExtractor:
         attempt = 0
         while attempt < MAX_ATTEMPTS:
             attempt += 1
+            self._pace()
+            extra = {"reasoning_effort": "none"} if self.is_gemini else {}  # no hidden thinking tokens
             try:
                 self.calls += 1
                 response = self.completion_fn(
+                    **extra,
                     model=self.model,
                     messages=messages,
                     api_key=self.api_key,
@@ -283,6 +303,11 @@ class LLMSkillExtractor:
                 self.last_error = describe_error(e)
                 log.warning("LLM call failed (attempt %d/%d): %s", attempt, MAX_ATTEMPTS, self.last_error)
                 warnings.append(f"retryable error on attempt {attempt}")
+                if DAILY_QUOTA_HINTS.search(str(e)):
+                    # A per-day quota won't recover by retrying in this run.
+                    self.fatal_error = self.last_error
+                    log.error("Daily LLM quota used up; LLM disabled for the rest of this run: %s", self.last_error)
+                    return None
                 if attempt == MAX_ATTEMPTS:
                     return None
                 self._sleep(_wait_seconds(attempt))
