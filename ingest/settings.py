@@ -81,8 +81,9 @@ class Settings:
     max_source_failure_ratio: float = field(default_factory=lambda: _float("INGEST_MAX_SOURCE_FAILURE_RATIO", 0.5))
 
     # --- LLM ---
-    llm_enabled: bool = field(default_factory=lambda: os.environ.get("INGEST_LLM_ENABLED", "true").lower() == "true")
-    llm_max_calls_per_run: int = field(default_factory=lambda: _int("INGEST_LLM_MAX_CALLS_PER_RUN", 300))
+    # Empty counts as unset (GitHub passes "" for a missing variable).
+    llm_enabled: bool = field(default_factory=lambda: (os.environ.get("INGEST_LLM_ENABLED") or "true").lower() != "false")
+    llm_max_calls_per_run: int = field(default_factory=lambda: _int("INGEST_LLM_MAX_CALLS_PER_RUN", 100))
 
 
 def load() -> Settings:

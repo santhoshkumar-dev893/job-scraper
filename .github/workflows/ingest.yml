@@ -54,6 +54,8 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
+          INGEST_LLM_ENABLED: ${{ vars.INGEST_LLM_ENABLED }}
+          INGEST_LLM_MAX_CALLS_PER_RUN: ${{ vars.INGEST_LLM_MAX_CALLS_PER_RUN }}
           ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
           INGEST_USER_AGENT: ${{ vars.INGEST_USER_AGENT }}

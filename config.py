@@ -50,9 +50,17 @@ def api_key_for_model(model: str | None) -> str | None:
 # --- LLM Settings ---
 # Use any model supported by LiteLLM (gemini, openai/gpt-4o-mini, groq/llama-3.3-70b-versatile)
 # Full list of supported models & naming: https://docs.litellm.ai/docs/providers
-LLM_MODEL = os.environ.get("LLM_MODEL") or "fireworks_ai/accounts/fireworks/models/glm-5p3-flash"
+# Development default: Gemini free tier (key from aistudio.google.com, set GEMINI_API_KEY).
+# For production, set LLM_MODEL to a paid model, e.g. "anthropic/claude-haiku-5-5" or
+# "fireworks_ai/accounts/fireworks/models/glm-5p3-flash", with that provider's key.
+# Do not send users' resumes or personal data to a free tier.
+LLM_MODEL = os.environ.get("LLM_MODEL") or "gemini/gemini-2.5-flash"
 LLM_API_KEY = api_key_for_model(LLM_MODEL)
 LLM_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS") or 90)  # per LLM request
+# Minimum gap between LLM calls. Default 7s on Gemini (fits free-tier per-minute limits), 0 elsewhere.
+LLM_MIN_INTERVAL_SECONDS = float(
+    os.environ.get("LLM_MIN_INTERVAL_SECONDS") or (7 if LLM_MODEL.startswith("gemini/") else 0)
+)
 
 # --- Job sources ---
 # Ingest settings (sources, companies, limits) live in ingest/settings.py and
