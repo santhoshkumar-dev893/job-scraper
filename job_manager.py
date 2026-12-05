@@ -36,24 +36,34 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _close(query, state: str) -> int:
-    resp = (query.update({"is_active": False, "job_state": state, "closed_at": _now().isoformat()})
+def _close_query(client, state: str):
+    """An UPDATE that soft-closes active, unprotected jobs. Filters go after .update()."""
+    protected = ",".join(PROTECTED_STATUSES)
+    return (client.table(TABLE)
+            .update({"is_active": False, "job_state": state, "closed_at": _now().isoformat()})
             .eq("is_active", True)
-            .not_.in_("status", PROTECTED_STATUSES)
-            .execute())
-    return len(resp.data or [])
+            # NOT IN alone would skip rows whose status is NULL, so allow those explicitly.
+            .or_(f"status.is.null,status.not.in.({protected})"))
 
 
 def close_unseen_feed_jobs(client) -> int:
     cutoff = (_now() - timedelta(days=JOB_UNSEEN_DAYS)).isoformat()
-    n = _close(client.table(TABLE).in_("provider", FEED_PROVIDERS).lt("last_seen_at", cutoff), "closed")
+    resp = (_close_query(client, "closed")
+            .in_("provider", FEED_PROVIDERS)
+            .lt("last_seen_at", cutoff)
+            .execute())
+    n = len(resp.data or [])
     log.info("Closed %d feed jobs not seen for %d days", n, JOB_UNSEEN_DAYS)
     return n
 
 
 def expire_old_search_jobs(client) -> int:
     cutoff = (_now() - timedelta(days=JOB_EXPIRY_DAYS)).isoformat()
-    n = _close(client.table(TABLE).not_.in_("provider", FEED_PROVIDERS).lt("scraped_at", cutoff), "expired")
+    resp = (_close_query(client, "expired")
+            .not_.in_("provider", FEED_PROVIDERS)
+            .lt("scraped_at", cutoff)
+            .execute())
+    n = len(resp.data or [])
     log.info("Expired %d non-feed jobs older than %d days", n, JOB_EXPIRY_DAYS)
     return n
 
