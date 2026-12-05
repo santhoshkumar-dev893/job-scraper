@@ -20,6 +20,7 @@ from ingest import settings as settings_mod
 from ingest.enrich import Enricher
 from ingest.http import HttpClient
 from ingest.pipeline import Pipeline, exit_code
+from ingest.roles import tech_role_filter
 from ingest.sources import load_companies
 from ingest.sources.adzuna import AdzunaSource
 from ingest.sources.ats import AtsSource
@@ -101,6 +102,7 @@ def cmd_run(args) -> int:
             save_batch_size=cfg.save_batch_size,
             max_new_jobs=args.limit if args.limit is not None else cfg.max_new_jobs_per_run,
             dry_run=args.dry_run,
+            role_filter=None if (args.all_roles or cfg.role_filter == "all") else tech_role_filter,
         )
         summary = pipeline.run()
 
@@ -168,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--company", help="Only this company (slug or name from companies.json)")
     run.add_argument("--limit", type=int, help="Maximum new jobs to store in this run")
     run.add_argument("--dry-run", action="store_true", help="Do not connect to the database or write anything")
+    run.add_argument("--all-roles", action="store_true",
+                     help="Keep every role, not only tech/product (same as INGEST_ROLE_FILTER=all)")
     run.set_defaults(func=cmd_run)
 
     check = sub.add_parser("check-companies", help="Verify every board in companies.json")

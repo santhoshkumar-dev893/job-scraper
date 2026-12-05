@@ -59,6 +59,7 @@ jobs:
           ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
           INGEST_USER_AGENT: ${{ vars.INGEST_USER_AGENT }}
+          INGEST_ROLE_FILTER: ${{ vars.INGEST_ROLE_FILTER }}
           PYTHONUNBUFFERED: "1"
           SOURCE: ${{ github.event.inputs.source || 'all' }}
           LIMIT: ${{ github.event.inputs.limit }}
