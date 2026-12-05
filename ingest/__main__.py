@@ -5,6 +5,7 @@ Command line entry point.
     python -m ingest run --dry-run            # fetch and enrich, print, write nothing
     python -m ingest run --source ats --company razorpay --limit 5
     python -m ingest check-companies          # verify every board slug in companies.json
+    python -m ingest test-llm                 # one LLM call, prints the exact error if it fails
 """
 from __future__ import annotations
 
@@ -131,6 +132,28 @@ def cmd_check_companies(args) -> int:
     return 1 if bad else 0
 
 
+def cmd_test_llm(args) -> int:
+    import config
+    from llm_skill_extractor import LLMSkillExtractor
+    model = config.LLM_MODEL
+    key = config.api_key_for_model(model)
+    print(f"Model:   {model}")
+    print(f"API key: {'found (' + str(len(key)) + ' chars)' if key else 'MISSING - set FIREWORKS_API_KEY in .env'}")
+    if not key:
+        return 1
+    ex = LLMSkillExtractor()
+    sample = ("## Requirements\n- 4+ years of experience with Python and Django.\n"
+              "- Kafka is a plus.\nCTC: 20-30 LPA")
+    r = ex.extract(sample, known_skills=["Python"], missing_facts=["experience"], use_cache=False)
+    if r.status in ("ok", "partial"):
+        print(f"OK: {len(r.skills)} skills, facts={r.facts}")
+        return 0
+    print(f"FAILED: {ex.fatal_error or ex.last_error or r.warnings}")
+    print("Common fixes: check the key at fireworks.ai, check the model id exists "
+          "(set LLM_MODEL in .env), and check your Fireworks account has credit.")
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # LiteLLM logs request details at INFO; keep it quiet.
@@ -149,6 +172,9 @@ def main(argv: list[str] | None = None) -> int:
 
     check = sub.add_parser("check-companies", help="Verify every board in companies.json")
     check.set_defaults(func=cmd_check_companies)
+
+    test_llm = sub.add_parser("test-llm", help="Make one LLM call and show the result or the exact error")
+    test_llm.set_defaults(func=cmd_test_llm)
 
     args = parser.parse_args(argv)
     return args.func(args)

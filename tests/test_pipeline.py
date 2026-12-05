@@ -85,3 +85,9 @@ def test_dry_run_writes_nothing():
     s = Pipeline([ListSource([FetchResult("greenhouse", "acme", [raw_job(1)], complete=True)])],
                  Enricher(FakeSpacy([]), {}, None), None).run()
     assert s.jobs_new_saved == 1
+
+
+def test_titles_are_unescaped():
+    store = FakeStore()
+    make([FetchResult("lever", "m", [raw_job(1, title="Deputy Manager- FP&amp;A")], complete=True)], store).run()
+    assert store.rows["greenhouse:1"]["job_title"] == "Deputy Manager- FP&A"

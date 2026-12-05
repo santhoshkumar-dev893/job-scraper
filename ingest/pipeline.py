@@ -7,6 +7,7 @@ midway loses at most one batch.
 """
 from __future__ import annotations
 
+import html
 import logging
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -38,6 +39,7 @@ class RunSummary:
     llm_skipped_rules_enough: int = 0
     llm_skipped_budget: int = 0
     llm_failed: int = 0
+    llm_disabled_reason: str | None = None
     errors: list[str] = field(default_factory=list)
     aborted: str | None = None
 
@@ -85,6 +87,7 @@ class Pipeline:
             self.summary.llm_skipped_rules_enough = st.llm_skipped_rules_enough
             self.summary.llm_skipped_budget = st.llm_skipped_budget
             self.summary.llm_failed = st.llm_failed
+            self.summary.llm_disabled_reason = st.llm_disabled_reason
             self.summary.finished_at = now_utc().isoformat()
             if self.store and not self.dry_run:
                 self.store.record_run(self.summary.to_dict())
@@ -106,6 +109,8 @@ class Pipeline:
 
         jobs: list[RawJob] = []
         for job in result.jobs:
+            job.title = html.unescape(job.title or "").strip()
+            job.company = html.unescape(job.company or "").strip()
             if job.job_id in self._seen_job_ids or not job.title or not job.url:
                 continue
             self._seen_job_ids.add(job.job_id)
