@@ -54,7 +54,7 @@ def api_key_for_model(model: str | None) -> str | None:
 # For production, set LLM_MODEL to a paid model, e.g. "anthropic/claude-haiku-5-5" or
 # "fireworks_ai/accounts/fireworks/models/glm-5p3-flash", with that provider's key.
 # Do not send users' resumes or personal data to a free tier.
-LLM_MODEL = os.environ.get("LLM_MODEL") or "gemini/gemini-2.5-flash"
+LLM_MODEL = os.environ.get("LLM_MODEL") or "gemini/gemini-3.5-flash-lite"
 LLM_API_KEY = api_key_for_model(LLM_MODEL)
 LLM_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS") or 90)  # per LLM request
 # Minimum gap between LLM calls. Default 7s on Gemini (fits free-tier per-minute limits), 0 elsewhere.
