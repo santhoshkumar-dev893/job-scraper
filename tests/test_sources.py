@@ -133,3 +133,72 @@ def test_load_companies_skips_disabled(tmp_path):
 def test_bundled_companies_file_is_valid():
     from ingest.settings import PACKAGE_DIR
     assert load_companies(PACKAGE_DIR / "companies.json")
+
+
+def test_bundled_companies_skip_boards_that_were_not_found():
+    import json
+
+    from ingest.settings import PACKAGE_DIR
+    path = PACKAGE_DIR / "companies.json"
+    slugs = {c.slug for c in load_companies(path)}
+    assert "postman" not in slugs and "browserstack" not in slugs
+    entries = json.loads(path.read_text())["companies"]
+    enabled = [e for e in entries if e.get("enabled", True)]
+    assert len(slugs) == len(enabled) == 8
+    # Every board we still read passed `check-companies`.
+    assert all(e["verified"] for e in enabled)
+
+
+class _FakeAts:
+    """Stands in for AtsSource in check-companies: no network."""
+
+    missing: frozenset[str] = frozenset()
+
+    def __init__(self, http, companies, countries):
+        pass
+
+    def fetch_company(self, company):
+        from ingest.sources.base import FetchResult
+        r = FetchResult(provider=company.ats, key=company.slug)
+        r.not_found = company.slug in self.missing
+        return r
+
+
+class _FakeHttp:
+    def __init__(self, *args):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _check_companies(monkeypatch, tmp_path, entries, missing):
+    import json
+    from types import SimpleNamespace
+
+    import ingest.__main__ as cli
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"companies": entries}))
+    cfg = SimpleNamespace(companies_file=path, user_agent="t", http_timeout_s=1, http_max_retries=0,
+                          per_host_interval_s=0, countries=["India"])
+    monkeypatch.setattr(cli.settings_mod, "load", lambda: cfg)
+    monkeypatch.setattr(cli, "HttpClient", _FakeHttp)
+    monkeypatch.setattr(cli, "AtsSource", type("Ats", (_FakeAts,), {"missing": frozenset(missing)}))
+    return cli.cmd_check_companies(SimpleNamespace())
+
+
+def test_check_companies_fails_on_a_missing_board(monkeypatch, tmp_path, capsys):
+    entries = [{"name": "A", "ats": "lever", "slug": "a"}, {"name": "P", "ats": "greenhouse", "slug": "postman"}]
+    assert _check_companies(monkeypatch, tmp_path, entries, {"postman"}) == 1
+    assert "NOT FOUND" in capsys.readouterr().out
+
+
+def test_check_companies_ignores_disabled_boards(monkeypatch, tmp_path, capsys):
+    entries = [{"name": "A", "ats": "lever", "slug": "a"},
+               {"name": "P", "ats": "greenhouse", "slug": "postman", "enabled": False}]
+    assert _check_companies(monkeypatch, tmp_path, entries, {"postman"}) == 0
+    out = capsys.readouterr().out
+    assert "postman" not in out and "ok" in out

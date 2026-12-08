@@ -223,3 +223,17 @@ def test_empty_llm_enabled_env_means_enabled(monkeypatch):
     assert Settings().llm_enabled
     monkeypatch.setenv("INGEST_LLM_ENABLED", "false")
     assert not Settings().llm_enabled
+
+
+def test_default_model_is_a_current_gemini_model(monkeypatch):
+    import importlib
+
+    import config
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    try:
+        assert importlib.reload(config).LLM_MODEL == "gemini/gemini-3.5-flash-lite"
+        monkeypatch.setenv("LLM_MODEL", "anthropic/claude-haiku-5-5")
+        assert importlib.reload(config).LLM_MODEL == "anthropic/claude-haiku-5-5"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
