@@ -3,13 +3,13 @@
   "companies": [
     {"name": "Sprinto", "ats": "lever", "slug": "Sprinto", "verified": true},
     {"name": "Ema", "ats": "ashby", "slug": "ema", "verified": true},
-    {"name": "Razorpay", "ats": "greenhouse", "slug": "razorpaysoftwareprivatelimited", "verified": false},
-    {"name": "Groww", "ats": "greenhouse", "slug": "groww", "verified": false},
-    {"name": "Postman", "ats": "greenhouse", "slug": "postman", "verified": false},
-    {"name": "BrowserStack", "ats": "greenhouse", "slug": "browserstack", "verified": false},
-    {"name": "CRED", "ats": "lever", "slug": "cred", "verified": false},
-    {"name": "Meesho", "ats": "lever", "slug": "meesho", "verified": false},
-    {"name": "Zeta", "ats": "lever", "slug": "zeta", "verified": false},
-    {"name": "InMobi", "ats": "greenhouse", "slug": "inmobi", "verified": false}
+    {"name": "Razorpay", "ats": "greenhouse", "slug": "razorpaysoftwareprivatelimited", "verified": true},
+    {"name": "Groww", "ats": "greenhouse", "slug": "groww", "verified": true},
+    {"name": "Postman", "ats": "greenhouse", "slug": "postman", "verified": false, "enabled": false, "note": "Greenhouse board not found (weekly check, Dec 7 2026). Find the right ATS and slug before enabling."},
+    {"name": "BrowserStack", "ats": "greenhouse", "slug": "browserstack", "verified": false, "enabled": false, "note": "Greenhouse board not found (weekly check, Dec 7 2026). Find the right ATS and slug before enabling."},
+    {"name": "CRED", "ats": "lever", "slug": "cred", "verified": true},
+    {"name": "Meesho", "ats": "lever", "slug": "meesho", "verified": true},
+    {"name": "Zeta", "ats": "lever", "slug": "zeta", "verified": true},
+    {"name": "InMobi", "ats": "greenhouse", "slug": "inmobi", "verified": true}
   ]
 }

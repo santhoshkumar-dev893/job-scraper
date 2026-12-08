@@ -68,9 +68,9 @@ Set `LLM_MODEL` (repository variable, or `.env` locally) and the matching key. T
 | --- | --- | --- |
 | Fireworks | `fireworks_ai/accounts/fireworks/models/glm-5p3-flash` | `FIREWORKS_API_KEY` |
 | Anthropic (Claude) | `anthropic/claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
-| Google Gemini | `gemini/gemini-2.5-flash` | `GEMINI_API_KEY` |
+| Google Gemini | `gemini/gemini-3.5-flash-lite` | `GEMINI_API_KEY` |
 
-The default is `gemini/gemini-2.5-flash` on Google's free tier, for development. On Gemini the extractor uses JSON mode with thinking turned off, waits 7 seconds between calls (`LLM_MIN_INTERVAL_SECONDS`) to stay under the per-minute limit, and stops calling for the rest of the run when the daily quota is used up. `INGEST_LLM_MAX_CALLS_PER_RUN` defaults to 100. Free-tier requests may be used by Google to improve its models: job posts are public, but never send users' resumes or personal data to a free tier. Switch to a paid model for production.
+The default is `gemini/gemini-3.5-flash-lite` on Google's free tier, for development. On Gemini the extractor uses JSON mode with thinking turned off, waits 7 seconds between calls (`LLM_MIN_INTERVAL_SECONDS`) to stay under the per-minute limit, and stops calling for the rest of the run when the daily quota is used up. `INGEST_LLM_MAX_CALLS_PER_RUN` defaults to 100. Free-tier requests may be used by Google to improve its models: job posts are public, but never send users' resumes or personal data to a free tier. Switch to a paid model for production.
 
 Use a small, fast model: the task is extraction, not writing. See `.env.example`. Check that the key works with `python -m ingest test-llm`.
 
