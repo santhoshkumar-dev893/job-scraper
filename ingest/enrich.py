@@ -46,6 +46,25 @@ class EnrichStats:
     llm_disabled_reason: str | None = None
 
 
+# A skill the AI found that isn't in the `skills` dictionary yet is saved
+# back there (as "pending") so the next run's rule matcher knows it, even
+# when the AI is off. These limits keep sentences and noise out.
+DISCOVER_MIN_CONFIDENCE = 0.7
+DISCOVER_MAX_WORDS = 4
+DISCOVER_MAX_CHARS = 40
+
+
+def is_discoverable(name: str, confidence: float | None) -> bool:
+    words = name.split()
+    return (
+        2 <= len(name) <= DISCOVER_MAX_CHARS
+        and 1 <= len(words) <= DISCOVER_MAX_WORDS
+        and (confidence or 0) >= DISCOVER_MIN_CONFIDENCE
+        and any(c.isalpha() for c in name)
+        and not name.endswith((".", ":", ";"))
+    )
+
+
 class Enricher:
     def __init__(self, spacy: SkillMatcher, canonical_lookup: dict[str, tuple[str, str]],
                  llm=None, llm_budget: int = 300):
@@ -55,8 +74,12 @@ class Enricher:
         self.llm_budget = llm_budget
         self.stats = EnrichStats()
         self._consecutive_failures = 0
+        # New skills from the AI this run: lower-case name -> (name, confidence, job_id)
+        self.discovered: dict[str, tuple[str, float, str | None]] = {}
+        self._current_job_id: str | None = None
 
     def enrich(self, job: RawJob) -> tuple[str, Extraction]:
+        self._current_job_id = getattr(job, "job_id", None)
         description = html_to_markdown(job.description_html)
         cities = cities_in(job.location) or cities_in(description)
         facts = facts_from_rules(job, description, cities)
@@ -159,6 +182,8 @@ class Enricher:
             raw = s.name.strip()
             canonical, category = self.lookup.get(raw.lower(), (raw, "uncategorized"))
             level = getattr(s.level, "value", s.level)
+            if raw.lower() not in self.lookup and is_discoverable(raw, s.confidence):
+                self.discovered.setdefault(raw.lower(), (raw, float(s.confidence), self._current_job_id))
             existing = merged.get(canonical.lower())
             if existing is None:
                 merged[canonical.lower()] = SkillDetail(

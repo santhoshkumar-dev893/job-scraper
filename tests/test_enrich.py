@@ -78,3 +78,17 @@ def test_fatal_error_turns_llm_off_immediately():
     for i in range(3):
         e.enrich(raw_job(i, description_html="<p>Python</p>"))
     assert len(llm.requests) == 1 and "401" in e.stats.llm_disabled_reason
+
+
+def test_new_ai_skills_are_collected_for_the_dictionary():
+    llm = FakeLLM(skills=[
+        skill("Python"),                       # already in the dictionary
+        skill("Tally ERP"),                    # new: kept
+        skill("GST filing", confidence=0.5),   # too unsure: skipped
+        skill("Strong communication skills with clients and vendors"),  # a sentence: skipped
+    ], facts=facts(exp_min_years=1))
+    e = make(llm)
+    e.enrich(raw_job(description_html="<p>Python, Tally ERP</p>"))
+    assert list(e.discovered) == ["tally erp"]
+    name, conf, job_id = e.discovered["tally erp"]
+    assert (name, conf, job_id) == ("Tally ERP", 0.9, "greenhouse:1")

@@ -91,3 +91,20 @@ def test_titles_are_unescaped():
     store = FakeStore()
     make([FetchResult("lever", "m", [raw_job(1, title="Deputy Manager- FP&amp;A")], complete=True)], store).run()
     assert store.rows["greenhouse:1"]["job_title"] == "Deputy Manager- FP&A"
+
+
+def test_new_skills_are_saved_at_the_end_of_a_run():
+    store = FakeStore()
+    p = make([], store)
+    p.enricher.discovered = {"tally erp": ("Tally ERP", 0.9, "greenhouse:1")}
+    p.run()
+    assert store.discovered == [("Tally ERP", 0.9, "greenhouse:1")]
+
+
+def test_dry_run_saves_no_skills():
+    store = FakeStore()
+    p = make([], store)
+    p.dry_run = True
+    p.enricher.discovered = {"tally erp": ("Tally ERP", 0.9, None)}
+    p.run()
+    assert not hasattr(store, "discovered")
