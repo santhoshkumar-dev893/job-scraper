@@ -105,6 +105,7 @@ def cmd_run(args) -> int:
             dry_run=args.dry_run,
             role_filter=None if (args.all_roles or cfg.role_filter == "all") else tech_role_filter,
             fresh_days=cfg.fresh_days,
+            board_max_days=cfg.board_max_days,
         )
         summary = pipeline.run()
 

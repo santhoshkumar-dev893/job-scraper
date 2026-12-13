@@ -8,9 +8,10 @@ deleted, so users' saved and applied jobs and their scores stay intact.
   removed from companies.json).
 - Jobs from sources without a complete feed (adzuna, and legacy linkedin /
   careers_future rows) expire JOB_EXPIRY_DAYS after they were scraped.
-- Freshness: any job posted more than JOB_FRESH_DAYS ago (7 by default) is
-  expired, whatever its source; with no posted date, the day we first saw it
-  counts. Expired jobs are never reopened by the ingest, so the app (which only
+- Freshness: search results (adzuna) posted more than JOB_FRESH_DAYS ago (7)
+  are expired. Company-board jobs close the day they leave the board, so they
+  may stay up to JOB_BOARD_MAX_DAYS (30). With no posted date, the day we
+  first saw the job counts. Expired jobs are never reopened by the ingest, so the app (which only
   reads is_active rows) stops showing and scoring them.
 - Jobs a user has applied to, or is interviewing for, are never expired.
 
@@ -33,6 +34,7 @@ TABLE = "jobs"
 JOB_EXPIRY_DAYS = int(os.environ.get("JOB_EXPIRY_DAYS") or 30)
 JOB_UNSEEN_DAYS = int(os.environ.get("JOB_UNSEEN_DAYS") or 7)
 JOB_FRESH_DAYS = int(os.environ.get("JOB_FRESH_DAYS") or 7)
+JOB_BOARD_MAX_DAYS = int(os.environ.get("JOB_BOARD_MAX_DAYS") or 30)
 PROTECTED_STATUSES = ["applied", "offer", "interviewing"]
 FEED_PROVIDERS = ["greenhouse", "lever", "ashby", "workday"]
 
@@ -73,14 +75,25 @@ def expire_old_search_jobs(client) -> int:
     return n
 
 
+def _cutoff(days: int) -> str:
+    return (_now() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _expire_older_than(query, days: int):
+    c = _cutoff(days)
+    return query.or_(f"posted_at.lt.{c},and(posted_at.is.null,scraped_at.lt.{c})").execute()
+
+
 def expire_stale_jobs(client) -> int:
-    """Freshness: close jobs posted (or, with no posted date, first seen) too long ago."""
-    cutoff = (_now() - timedelta(days=JOB_FRESH_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    resp = (_close_query(client, "expired")
-            .or_(f"posted_at.lt.{cutoff},and(posted_at.is.null,scraped_at.lt.{cutoff})")
-            .execute())
-    n = len(resp.data or [])
-    log.info("Expired %d jobs posted more than %d days ago", n, JOB_FRESH_DAYS)
+    """Freshness: expire search results older than JOB_FRESH_DAYS and board jobs
+    older than JOB_BOARD_MAX_DAYS (posted date, or first seen when there is none)."""
+    search = _expire_older_than(_close_query(client, "expired").not_.in_("provider", FEED_PROVIDERS),
+                                JOB_FRESH_DAYS)
+    boards = _expire_older_than(_close_query(client, "expired").in_("provider", FEED_PROVIDERS),
+                                JOB_BOARD_MAX_DAYS)
+    n = len(search.data or []) + len(boards.data or [])
+    log.info("Expired %d search jobs older than %d days and %d board jobs older than %d days",
+             len(search.data or []), JOB_FRESH_DAYS, len(boards.data or []), JOB_BOARD_MAX_DAYS)
     return n
 
 

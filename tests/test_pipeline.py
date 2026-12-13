@@ -132,8 +132,35 @@ def test_old_postings_are_dropped_and_never_reopened():
 
     store = FakeStore(existing={"greenhouse:2"})
     enricher = Enricher(FakeSpacy(["Python"]), {"python": ("Python", "core")}, None)
-    summary = Pipeline([_Src()], enricher, store, fresh_days=7).run()
+    summary = Pipeline([_Src()], enricher, store, fresh_days=7, board_max_days=7).run()
     assert sorted(store.rows) == ["greenhouse:1", "greenhouse:4"]
     assert summary.jobs_filtered_stale == 2
     assert store.seen == []                       # the stale stored job is not reopened
     assert store.closed == [("greenhouse", "acme")]
+
+
+def test_board_jobs_get_30_days_and_search_results_7():
+    from datetime import datetime, timedelta, timezone
+
+    from ingest.enrich import Enricher
+    from ingest.pipeline import Pipeline
+    from ingest.sources.base import FetchResult
+    from tests.fakes import FakeSpacy, FakeStore, raw_job
+
+    now = datetime.now(timezone.utc)
+
+    class _Src:
+        provider = "test"
+
+        def fetch(self):
+            yield FetchResult("greenhouse", "acme", [raw_job(1, posted_at=now - timedelta(days=12)),
+                                                     raw_job(2, posted_at=now - timedelta(days=40))], complete=True)
+            yield FetchResult("adzuna", "all jobs @ Chennai", [
+                raw_job(3, provider="adzuna", posted_at=now - timedelta(days=12)),
+                raw_job(4, provider="adzuna", posted_at=now - timedelta(days=3))], complete=False)
+
+    store = FakeStore()
+    enricher = Enricher(FakeSpacy(["Python"]), {"python": ("Python", "core")}, None)
+    summary = Pipeline([_Src()], enricher, store, fresh_days=7, board_max_days=30).run()
+    assert sorted(store.rows) == ["adzuna:4", "greenhouse:1"]
+    assert summary.jobs_filtered_stale == 2

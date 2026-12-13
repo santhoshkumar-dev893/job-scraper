@@ -85,9 +85,12 @@ class Settings:
 
     # --- Run behaviour ---
     save_batch_size: int = field(default_factory=lambda: _int("INGEST_SAVE_BATCH_SIZE", 10))
-    # Freshness is the product: jobs posted more than this many days ago are not
-    # saved, and job_manager.py closes stored ones (job_state "expired").
+    # Freshness is the product. Search results (Adzuna) posted more than
+    # fresh_days ago are not saved, and job_manager.py expires stored ones.
+    # Company boards are checked daily and close as soon as a job leaves the
+    # board, so they may stay while listed, up to board_max_days.
     fresh_days: int = field(default_factory=lambda: _int("JOB_FRESH_DAYS", 7))
+    board_max_days: int = field(default_factory=lambda: _int("JOB_BOARD_MAX_DAYS", 30))
     max_new_jobs_per_run: int = field(default_factory=lambda: _int("INGEST_MAX_NEW_JOBS_PER_RUN", 3000))
     # The run exits non-zero when more than this share of sources fail.
     max_source_failure_ratio: float = field(default_factory=lambda: _float("INGEST_MAX_SOURCE_FAILURE_RATIO", 0.5))

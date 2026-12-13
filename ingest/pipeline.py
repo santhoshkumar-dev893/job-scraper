@@ -21,6 +21,10 @@ from ingest.store import JobStore, StoreError, now_utc, to_row
 log = logging.getLogger(__name__)
 
 
+# Sources whose results never say when a job closes (see job_manager.FEED_PROVIDERS).
+SEARCH_PROVIDERS = {"adzuna"}
+
+
 @dataclass
 class RunSummary:
     started_at: str = ""
@@ -58,7 +62,8 @@ class RunSummary:
 class Pipeline:
     def __init__(self, sources: Iterable[Source], enricher: Enricher, store: JobStore | None,
                  save_batch_size: int = 10, max_new_jobs: int = 500, dry_run: bool = False,
-                 role_filter: Callable[[RawJob], bool] | None = None, fresh_days: int | None = 7):
+                 role_filter: Callable[[RawJob], bool] | None = None, fresh_days: int | None = 7,
+                 board_max_days: int | None = 30):
         self.sources = list(sources)
         self.enricher = enricher
         self.store = store
@@ -67,6 +72,7 @@ class Pipeline:
         self.dry_run = dry_run or store is None
         self.role_filter = role_filter
         self.fresh_days = fresh_days
+        self.board_max_days = board_max_days
         self.summary = RunSummary()
         self._run_started: datetime | None = None
         # dedup_key -> job_id for jobs stored in this run (catches cross-source repeats within a run)
@@ -131,11 +137,14 @@ class Pipeline:
             kept = [j for j in jobs if self.role_filter(j)]
             s.jobs_filtered_role += len(jobs) - len(kept)
             jobs = kept
-        if self.fresh_days:
+        max_days = self.fresh_days if result.provider in SEARCH_PROVIDERS else self.board_max_days
+        if max_days:
             # Freshness: an old posting is dropped before the known/new split, so a
             # stored copy is neither reopened (mark_seen) nor kept open; it closes
             # with the rest of the board's missing jobs, or in job_manager.py.
-            cutoff = now_utc() - timedelta(days=self.fresh_days)
+            # Company boards prove a job is still open every day, so they get
+            # board_max_days; search results (no closing signal) get fresh_days.
+            cutoff = now_utc() - timedelta(days=max_days)
             fresh = [j for j in jobs if j.posted_at is None or j.posted_at >= cutoff]
             s.jobs_filtered_stale += len(jobs) - len(fresh)
             jobs = fresh
