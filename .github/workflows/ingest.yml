@@ -58,6 +58,9 @@ jobs:
           INGEST_LLM_MAX_CALLS_PER_RUN: ${{ vars.INGEST_LLM_MAX_CALLS_PER_RUN }}
           ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          # Optional repo variables; empty = the defaults in ingest/settings.py.
+          ADZUNA_LOCATIONS: ${{ vars.ADZUNA_LOCATIONS }}
+          ADZUNA_QUERIES: ${{ vars.ADZUNA_QUERIES }}
           INGEST_USER_AGENT: ${{ vars.INGEST_USER_AGENT }}
           INGEST_ROLE_FILTER: ${{ vars.INGEST_ROLE_FILTER }}
           PYTHONUNBUFFERED: "1"

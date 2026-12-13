@@ -144,7 +144,7 @@ def test_bundled_companies_skip_boards_that_were_not_found():
     assert "postman" not in slugs and "browserstack" not in slugs
     entries = json.loads(path.read_text())["companies"]
     enabled = [e for e in entries if e.get("enabled", True)]
-    assert len(slugs) == len(enabled) == 8
+    assert len(slugs) == len(enabled) == 70
     # Every board we still read passed `check-companies`.
     assert all(e["verified"] for e in enabled)
 
@@ -202,3 +202,21 @@ def test_check_companies_ignores_disabled_boards(monkeypatch, tmp_path, capsys):
     assert _check_companies(monkeypatch, tmp_path, entries, {"postman"}) == 0
     out = capsys.readouterr().out
     assert "postman" not in out and "ok" in out
+
+
+def test_slug_with_space_is_url_encoded():
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url).split("?")[0])
+        return httpx.Response(200, json=[])
+    AtsSource(_client(handler), [], ["India"]).fetch_company(Company(name="Loop AI", ats="lever", slug="Loop AI"))
+    assert seen == ["https://api.lever.co/v0/postings/Loop%20AI"]
+
+
+def test_shipped_company_list_loads():
+    from pathlib import Path
+    companies = load_companies(Path(__file__).resolve().parent.parent / "ingest" / "companies.json")
+    assert len(companies) >= 70
+    assert all(c.ats in ("greenhouse", "lever", "ashby") for c in companies)
+    assert len({(c.ats, c.slug.lower()) for c in companies}) == len(companies)
