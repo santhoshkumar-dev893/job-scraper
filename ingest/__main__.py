@@ -104,6 +104,7 @@ def cmd_run(args) -> int:
             max_new_jobs=args.limit if args.limit is not None else cfg.max_new_jobs_per_run,
             dry_run=args.dry_run,
             role_filter=None if (args.all_roles or cfg.role_filter == "all") else tech_role_filter,
+            fresh_days=cfg.fresh_days,
         )
         summary = pipeline.run()
 

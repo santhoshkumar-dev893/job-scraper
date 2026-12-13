@@ -34,7 +34,7 @@ def test_close_unseen_feed_jobs_builds_a_valid_update():
     assert job_manager.close_unseen_feed_jobs(client) == 2
     p = client.params[0]
     assert "is_active=eq.true" in p
-    assert "provider=in.(greenhouse,lever,ashby)" in p
+    assert "provider=in.(greenhouse,lever,ashby,workday)" in p
     assert "last_seen_at=lt." in p
     assert "or=(status.is.null,status.not.in.(applied,offer,interviewing))" in p
 
@@ -43,5 +43,15 @@ def test_expire_old_search_jobs_builds_a_valid_update():
     client = _Client()
     assert job_manager.expire_old_search_jobs(client) == 2
     p = client.params[0]
-    assert "provider=not.in.(greenhouse,lever,ashby)" in p
+    assert "provider=not.in.(greenhouse,lever,ashby,workday)" in p
     assert "scraped_at=lt." in p
+
+
+def test_expire_stale_jobs_uses_posted_date_then_first_seen():
+    client = _Client()
+    assert job_manager.expire_stale_jobs(client) == 2
+    p = client.params[0]
+    assert "is_active=eq.true" in p
+    assert "or=(posted_at.lt." in p and "and(posted_at.is.null,scraped_at.lt." in p
+    assert "Z" in p.split("posted_at.lt.")[1][:21]
+    assert "provider=" not in p   # every source

@@ -8,6 +8,10 @@ deleted, so users' saved and applied jobs and their scores stay intact.
   removed from companies.json).
 - Jobs from sources without a complete feed (adzuna, and legacy linkedin /
   careers_future rows) expire JOB_EXPIRY_DAYS after they were scraped.
+- Freshness: any job posted more than JOB_FRESH_DAYS ago (7 by default) is
+  expired, whatever its source; with no posted date, the day we first saw it
+  counts. Expired jobs are never reopened by the ingest, so the app (which only
+  reads is_active rows) stops showing and scoring them.
 - Jobs a user has applied to, or is interviewing for, are never expired.
 
 Any database error makes the script exit non-zero, so the workflow shows it.
@@ -28,8 +32,9 @@ log = logging.getLogger("job_manager")
 TABLE = "jobs"
 JOB_EXPIRY_DAYS = int(os.environ.get("JOB_EXPIRY_DAYS") or 30)
 JOB_UNSEEN_DAYS = int(os.environ.get("JOB_UNSEEN_DAYS") or 7)
+JOB_FRESH_DAYS = int(os.environ.get("JOB_FRESH_DAYS") or 7)
 PROTECTED_STATUSES = ["applied", "offer", "interviewing"]
-FEED_PROVIDERS = ["greenhouse", "lever", "ashby"]
+FEED_PROVIDERS = ["greenhouse", "lever", "ashby", "workday"]
 
 
 def _now() -> datetime:
@@ -68,6 +73,17 @@ def expire_old_search_jobs(client) -> int:
     return n
 
 
+def expire_stale_jobs(client) -> int:
+    """Freshness: close jobs posted (or, with no posted date, first seen) too long ago."""
+    cutoff = (_now() - timedelta(days=JOB_FRESH_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    resp = (_close_query(client, "expired")
+            .or_(f"posted_at.lt.{cutoff},and(posted_at.is.null,scraped_at.lt.{cutoff})")
+            .execute())
+    n = len(resp.data or [])
+    log.info("Expired %d jobs posted more than %d days ago", n, JOB_FRESH_DAYS)
+    return n
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     url, key = os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
@@ -78,6 +94,7 @@ def main() -> int:
     client = create_client(url, key)
     try:
         close_unseen_feed_jobs(client)
+        expire_stale_jobs(client)
         expire_old_search_jobs(client)
     except Exception:  # noqa: BLE001 - report and fail the run
         log.exception("Job housekeeping failed")

@@ -81,11 +81,14 @@ class Settings:
         ["Chennai", "Coimbatore", "Madurai", "Bangalore", "Hyderabad", "Kochi"],
     ))
     adzuna_max_days_old: int = field(default_factory=lambda: _int("ADZUNA_MAX_DAYS_OLD", 2))
-    adzuna_max_pages: int = field(default_factory=lambda: _int("ADZUNA_MAX_PAGES", 10))
+    adzuna_max_pages: int = field(default_factory=lambda: _int("ADZUNA_MAX_PAGES", 20))
 
     # --- Run behaviour ---
     save_batch_size: int = field(default_factory=lambda: _int("INGEST_SAVE_BATCH_SIZE", 10))
-    max_new_jobs_per_run: int = field(default_factory=lambda: _int("INGEST_MAX_NEW_JOBS_PER_RUN", 500))
+    # Freshness is the product: jobs posted more than this many days ago are not
+    # saved, and job_manager.py closes stored ones (job_state "expired").
+    fresh_days: int = field(default_factory=lambda: _int("JOB_FRESH_DAYS", 7))
+    max_new_jobs_per_run: int = field(default_factory=lambda: _int("INGEST_MAX_NEW_JOBS_PER_RUN", 3000))
     # The run exits non-zero when more than this share of sources fail.
     max_source_failure_ratio: float = field(default_factory=lambda: _float("INGEST_MAX_SOURCE_FAILURE_RATIO", 0.5))
 
