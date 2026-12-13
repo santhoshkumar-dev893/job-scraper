@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ingest.sources.base import Company, FetchResult, Source
 
-ATS_PROVIDERS = ("greenhouse", "lever", "ashby")
+ATS_PROVIDERS = ("greenhouse", "lever", "ashby", "workday")
 
 
 def load_companies(path: Path) -> list[Company]:
@@ -17,7 +17,10 @@ def load_companies(path: Path) -> list[Company]:
             continue
         if entry.get("ats") not in ATS_PROVIDERS:
             raise ValueError(f"companies.json: unknown ats {entry.get('ats')!r} for {entry.get('name')!r}")
-        companies.append(Company(name=entry["name"], ats=entry["ats"], slug=entry["slug"], note=entry.get("note")))
+        if entry["ats"] == "workday" and not (entry.get("host") and entry.get("site")):
+            raise ValueError(f"companies.json: workday entry {entry.get('name')!r} needs 'host' and 'site'")
+        companies.append(Company(name=entry["name"], ats=entry["ats"], slug=entry["slug"], note=entry.get("note"),
+                                 host=entry.get("host"), site=entry.get("site")))
     return companies
 
 

@@ -74,7 +74,7 @@ def _sources(cfg, http: HttpClient, which: str, company: str | None):
             companies = [c for c in companies if c.slug.lower() == company.lower() or c.name.lower() == company.lower()]
             if not companies:
                 raise SystemExit(f"No company {company!r} in {cfg.companies_file}")
-        sources.append(AtsSource(http, companies, cfg.countries))
+        sources.append(AtsSource(http, companies, cfg.countries, cfg.user_agent))
     if which in ("all", "adzuna"):
         if cfg.adzuna_app_id and cfg.adzuna_app_key:
             sources.append(AdzunaSource(
@@ -119,7 +119,7 @@ def cmd_check_companies(args) -> int:
     companies = load_companies(cfg.companies_file)
     bad = 0
     with HttpClient(cfg.user_agent, cfg.http_timeout_s, cfg.http_max_retries, cfg.per_host_interval_s) as http:
-        source = AtsSource(http, companies, cfg.countries)
+        source = AtsSource(http, companies, cfg.countries, cfg.user_agent)
         for c in companies:
             r = source.fetch_company(c)
             if r.not_found:

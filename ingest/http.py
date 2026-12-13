@@ -81,11 +81,33 @@ class HttpClient:
         return min(60.0, 2.0 * (2 ** attempt)) + random.uniform(0, 1)
 
     def get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
+        return self._json(self._request("GET", url, params=params), url)
+
+    def post_json(self, url: str, body: dict[str, Any]) -> Any:
+        """POST a JSON body and parse the JSON answer (Workday's job search)."""
+        return self._json(self._request("POST", url, json=body), url)
+
+    def get_text(self, url: str) -> str | None:
+        """Plain text (robots.txt). None when the file doesn't exist."""
+        try:
+            return self._request("GET", url, headers={"Accept": "text/plain, */*"}).text
+        except NotFound:
+            return None
+
+    @staticmethod
+    def _json(resp: httpx.Response, url: str) -> Any:
+        try:
+            return resp.json()
+        except ValueError as e:
+            raise HttpError(f"invalid JSON from {url}") from e
+
+    def _request(self, method: str, url: str, params: dict[str, Any] | None = None,
+                 json: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> httpx.Response:
         last_error: Exception | None = None
         for attempt in range(self._max_retries + 1):
             self._pace(url)
             try:
-                resp = self._client.get(url, params=params)
+                resp = self._client.request(method, url, params=params, json=json, headers=headers)
             except httpx.TransportError as e:
                 last_error = e
                 if attempt < self._max_retries:
@@ -106,9 +128,6 @@ class HttpClient:
                 continue
             if resp.status_code >= 400:
                 raise HttpError(f"HTTP {resp.status_code} for {url}", status=resp.status_code)
-            try:
-                return resp.json()
-            except ValueError as e:
-                raise HttpError(f"invalid JSON from {url}") from e
+            return resp
 
         raise HttpError(f"giving up on {url}: {last_error}")

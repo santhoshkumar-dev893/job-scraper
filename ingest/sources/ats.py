@@ -21,6 +21,7 @@ from ingest.http import HttpClient, HttpError, NotFound
 from ingest.locations import is_in_country
 from ingest.models import RawJob
 from ingest.sources.base import Company, FetchResult, parse_epoch_ms, parse_iso
+from ingest.sources.workday import WorkdayReader
 
 log = logging.getLogger(__name__)
 
@@ -182,16 +183,23 @@ class AtsSource:
 
     provider = "ats"
 
-    def __init__(self, http: HttpClient, companies: list[Company], countries: list[str]):
+    def __init__(self, http: HttpClient, companies: list[Company], countries: list[str], user_agent: str = "*"):
         self.http = http
         self.companies = companies
         self.countries = countries
+        self.workday = WorkdayReader(http, countries, user_agent)
 
     def fetch(self) -> Iterator[FetchResult]:
         for company in self.companies:
             yield self.fetch_company(company)
 
     def fetch_company(self, company: Company) -> FetchResult:
+        if company.ats == "workday":
+            try:
+                return self.workday.fetch(company)
+            except (HttpError, ValueError, TypeError, AttributeError, KeyError) as e:
+                log.error("Failed to read workday board %r: %s", company.slug, e)
+                return FetchResult(provider="workday", key=company.slug, error=str(e))
         if company.ats not in _ENDPOINTS:
             return FetchResult(provider=company.ats, key=company.slug, error=f"unknown ats {company.ats!r}")
         url_tpl, params, parser = _ENDPOINTS[company.ats]

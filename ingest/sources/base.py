@@ -17,6 +17,10 @@ class Company:
     ats: str           # greenhouse | lever | ashby
     slug: str
     note: str | None = None
+    # Workday only: careers host ("nvidia.wd5.myworkdayjobs.com") and site name
+    # ("NVIDIAExternalCareerSite"), both read off the company's careers URL.
+    host: str | None = None
+    site: str | None = None
 
 
 @dataclass
