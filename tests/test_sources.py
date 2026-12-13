@@ -144,7 +144,7 @@ def test_bundled_companies_skip_boards_that_were_not_found():
     assert "postman" not in slugs and "browserstack" not in slugs
     entries = json.loads(path.read_text())["companies"]
     enabled = [e for e in entries if e.get("enabled", True)]
-    assert len(slugs) == len(enabled) == 70
+    assert len(slugs) == len(enabled) == 72
     # Every board we still read passed `check-companies`.
     assert all(e["verified"] for e in enabled)
 
@@ -154,7 +154,7 @@ class _FakeAts:
 
     missing: frozenset[str] = frozenset()
 
-    def __init__(self, http, companies, countries):
+    def __init__(self, http, companies, countries, user_agent="*"):
         pass
 
     def fetch_company(self, company):
@@ -218,5 +218,5 @@ def test_shipped_company_list_loads():
     from pathlib import Path
     companies = load_companies(Path(__file__).resolve().parent.parent / "ingest" / "companies.json")
     assert len(companies) >= 70
-    assert all(c.ats in ("greenhouse", "lever", "ashby") for c in companies)
+    assert all(c.ats in ("greenhouse", "lever", "ashby", "workday") for c in companies)
     assert len({(c.ats, c.slug.lower()) for c in companies}) == len(companies)

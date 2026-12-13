@@ -33,6 +33,18 @@ def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Providers whose description text is used only to find skills, experience and
+# city, and never stored or shown: the app shows those facts and sends people
+# to the employer's own job page (the employer's site terms cover its text).
+LINK_ONLY_PROVIDERS = {"workday"}
+
+
+def shown_description(job: RawJob, description: str) -> str:
+    if job.provider in LINK_ONLY_PROVIDERS:
+        return f"Read the full job description on {job.company}'s careers site (Apply opens it)."
+    return description
+
+
 def to_row(job: RawJob, description: str, extraction: Extraction, seen_at: datetime) -> dict[str, Any]:
     f = extraction.facts
     return {
@@ -46,7 +58,7 @@ def to_row(job: RawJob, description: str, extraction: Extraction, seen_at: datet
         "city": f.city,
         "cities": f.cities,
         "work_mode": f.work_mode,
-        "description": description,
+        "description": shown_description(job, description),
         "apply_url": job.url,
         "posted_at": job.posted_at.isoformat() if job.posted_at else None,
         "department": job.department,
