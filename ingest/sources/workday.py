@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.robotparser import RobotFileParser
 
-from ingest.http import HttpClient, NotFound
+from ingest.http import HttpClient, HttpError, NotFound
 from ingest.locations import is_in_country
 from ingest.models import RawJob
 from ingest.sources.base import Company, FetchResult
@@ -123,7 +123,7 @@ class WorkdayReader:
     def fetch(self, company: Company) -> FetchResult:
         key = company.slug
         if not self.allowed(company):
-            log.warning("workday/%s: robots.txt disallows the job endpoint; skipped", key)
+            log.warning("workday/%s: skipped (robots.txt disallows the job endpoint or could not be read)", key)
             return FetchResult(provider="workday", key=key,
                                error="robots.txt disallows the job endpoint or could not be read")
 
@@ -166,6 +166,15 @@ class WorkdayReader:
                 detail = self.http.get_json(JOB_URL.format(path=path, **base))
             except NotFound:
                 continue  # closed between the list and the detail call
+            except HttpError as e:
+                if e.status != 429:
+                    raise
+                # Rate-limited part-way: keep what we have, stop asking, and
+                # don't close jobs we didn't get to.
+                log.warning("workday/%s: rate-limited after %d of %d job pages; keeping those", key,
+                            len(jobs), len(candidates))
+                complete = False
+                break
             info = detail.get("jobPostingInfo") or detail
             location = _detail_locations(info) or _location_text(p)
             if not is_in_country(location, self.countries):

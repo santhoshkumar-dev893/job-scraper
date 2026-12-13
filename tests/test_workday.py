@@ -137,3 +137,19 @@ def test_unreadable_robots_txt_skips_the_company():
     r = AtsSource(_client(handler), [], ["India"]).fetch_company(ACME)
     assert not r.ok and "robots.txt" in r.error
     assert set(calls) == {"/robots.txt"}
+
+
+def test_rate_limit_on_job_pages_keeps_jobs_already_read():
+    def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if request.method == "POST":
+            return httpx.Response(200, json={"total": len(POSTINGS), "jobPostings": POSTINGS})
+        if "Nurse" in request.url.path:
+            return httpx.Response(429)
+        path = request.url.path.split("/AcmeCareers", 1)[1]
+        return httpx.Response(200, json=DETAILS[path])
+
+    r = AtsSource(_client(handler), [], ["India"]).fetch_company(ACME)
+    assert r.ok and not r.complete
+    assert [j.title for j in r.jobs] == ["Data Engineer"]
