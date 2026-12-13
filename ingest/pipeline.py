@@ -93,7 +93,11 @@ class Pipeline:
             self.summary.llm_disabled_reason = st.llm_disabled_reason
             self.summary.finished_at = now_utc().isoformat()
             if self.store and not self.dry_run:
+                self.store.add_discovered_skills(list(self.enricher.discovered.values()))
                 self.store.record_run(self.summary.to_dict())
+            elif self.enricher.discovered:
+                log.info("[dry-run] would add %d new skill(s): %s", len(self.enricher.discovered),
+                         ", ".join(sorted(n for n, _, _ in self.enricher.discovered.values())[:20]))
         return self.summary
 
     # ------------------------------------------------------------------ #

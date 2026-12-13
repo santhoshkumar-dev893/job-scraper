@@ -147,6 +147,29 @@ class JobStore:
             log.info("%s/%s: closed %d jobs no longer listed", provider, company_key, closed)
         return closed
 
+    def add_discovered_skills(self, skills: list[tuple[str, float, str | None]]) -> int:
+        """Save skills the AI found that the `skills` table doesn't have yet,
+        as pending, so the next run's rule matcher (and the app's skill
+        suggestions) know them. Existing names are left alone. Best-effort."""
+        if not skills:
+            return 0
+        rows = [{
+            "skill_name": name,
+            "category": "discovered",
+            "source": "llm",
+            "confidence_score": max(0, min(100, round(conf * 100))),
+            "validation_status": "pending",
+            "discovered_from_job_id": job_id,
+        } for name, conf, job_id in skills]
+        try:
+            for chunk in _chunks(rows):
+                self.client.table("skills").upsert(chunk, on_conflict="skill_name", ignore_duplicates=True).execute()
+        except Exception as e:  # noqa: BLE001
+            log.warning("Could not save discovered skills: %s", e)
+            return 0
+        log.info("Saved %d new skill(s) found by the AI to the skills table", len(rows))
+        return len(rows)
+
     def record_run(self, summary: dict[str, Any]) -> None:
         """Best-effort run log for monitoring. Failure here does not fail the run."""
         try:

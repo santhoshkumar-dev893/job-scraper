@@ -92,3 +92,7 @@ class FakeStore:
 
     def record_run(self, summary):
         self.runs.append(summary)
+
+    def add_discovered_skills(self, skills):
+        self.discovered = list(skills)
+        return len(skills)

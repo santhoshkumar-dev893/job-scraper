@@ -37,3 +37,32 @@ def test_to_row_shape():
     assert row["skills_detail"][0]["requirement"] == "mandatory"
     assert row["ctc_min_lpa"] == 20 and row["city"] == "Bengaluru"
     assert row["is_active"] is True and row["last_seen_at"].startswith("2026-12-04")
+
+
+def test_add_discovered_skills_never_raises():
+    assert JobStore(Boom(), sleep=lambda s: None).add_discovered_skills([("Tally", 0.9, None)]) == 0
+
+
+def test_add_discovered_skills_upserts_pending_rows():
+    calls = []
+
+    class Table:
+        def upsert(self, rows, **kw):
+            calls.append((rows, kw))
+            return self
+
+        def execute(self):
+            return None
+
+    class Client:
+        def table(self, name):
+            assert name == "skills"
+            return Table()
+
+    n = JobStore(Client(), sleep=lambda s: None).add_discovered_skills([("Tally ERP", 0.876, "adzuna:1")])
+    assert n == 1
+    rows, kw = calls[0]
+    assert rows == [{"skill_name": "Tally ERP", "category": "discovered", "source": "llm",
+                     "confidence_score": 88, "validation_status": "pending",
+                     "discovered_from_job_id": "adzuna:1"}]
+    assert kw == {"on_conflict": "skill_name", "ignore_duplicates": True}
