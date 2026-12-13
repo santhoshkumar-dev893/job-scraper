@@ -9,11 +9,11 @@ from ingest.sources.base import Company, FetchResult, Source
 ATS_PROVIDERS = ("greenhouse", "lever", "ashby", "workday")
 
 
-def load_companies(path: Path) -> list[Company]:
+def load_companies(path: Path, include_disabled: bool = False) -> list[Company]:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     companies = []
     for entry in data.get("companies", []):
-        if entry.get("enabled", True) is False:
+        if entry.get("enabled", True) is False and not include_disabled:
             continue
         if entry.get("ats") not in ATS_PROVIDERS:
             raise ValueError(f"companies.json: unknown ats {entry.get('ats')!r} for {entry.get('name')!r}")

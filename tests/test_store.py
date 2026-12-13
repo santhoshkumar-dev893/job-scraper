@@ -66,3 +66,18 @@ def test_add_discovered_skills_upserts_pending_rows():
                      "confidence_score": 88, "validation_status": "llm_extracted",
                      "discovered_from_job_id": "adzuna:1"}]
     assert kw == {"on_conflict": "skill_name", "ignore_duplicates": True}
+
+
+def test_workday_rows_keep_facts_but_not_the_description_text():
+    from dataclasses import replace
+    from datetime import datetime, timezone
+    ex = Extraction(skills=[SkillDetail("Python", "core", "mandatory", 1.0, ["spacy"])],
+                    facts=JobFacts(exp_min_years=4, city="Bengaluru"), status="rules_only")
+    job = replace(raw_job(5), provider="workday", company="Acme", url="https://acme.wd5.myworkdayjobs.com/x")
+    row = to_row(job, "<p>Long employer text</p>", ex, datetime(2026, 12, 4, tzinfo=timezone.utc))
+    assert "Long employer text" not in row["description"]
+    assert "Acme" in row["description"]
+    assert row["skills"] == ["Python"] and row["exp_min_years"] == 4
+    assert row["apply_url"] == "https://acme.wd5.myworkdayjobs.com/x"
+    # Change detection still follows the real text.
+    assert row["content_hash"] != to_row(job, "other", ex, datetime(2026, 12, 4, tzinfo=timezone.utc))["content_hash"]
