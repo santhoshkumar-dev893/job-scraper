@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Iterator
+from urllib.parse import quote
 
 from ingest.http import HttpClient, HttpError, NotFound
 from ingest.locations import is_in_country
@@ -194,7 +195,7 @@ class AtsSource:
         if company.ats not in _ENDPOINTS:
             return FetchResult(provider=company.ats, key=company.slug, error=f"unknown ats {company.ats!r}")
         url_tpl, params, parser = _ENDPOINTS[company.ats]
-        url = url_tpl.format(slug=company.slug)
+        url = url_tpl.format(slug=quote(company.slug, safe=""))
         try:
             payload = self.http.get_json(url, params=params)
             all_jobs = parser(company, payload)
