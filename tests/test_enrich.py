@@ -92,3 +92,16 @@ def test_new_ai_skills_are_collected_for_the_dictionary():
     assert list(e.discovered) == ["tally erp"]
     name, conf, job_id = e.discovered["tally erp"]
     assert (name, conf, job_id) == ("Tally ERP", 0.9, "greenhouse:1")
+
+
+def test_a_new_ai_skill_is_matched_by_rules_in_the_next_job_of_the_same_run():
+    llm = FakeLLM(skills=[skill("Tally ERP")], facts=facts(exp_min_years=1))
+    e = make(llm)
+    e.enrich(raw_job(i="1", description_html="<p>Accounts work in Tally ERP</p>"))
+    assert llm.calls == 1
+
+    # Second job: the rule matcher now knows Tally ERP, with no AI help.
+    e.llm = None
+    _, ex = e.enrich(raw_job(i="2", description_html="<h2>Requirements</h2><ul><li>Tally ERP</li></ul><p>2-4 years</p>"))
+    assert [s.name for s in ex.skills] == ["Tally ERP"]
+    assert ex.skills[0].sources == ["spacy"]

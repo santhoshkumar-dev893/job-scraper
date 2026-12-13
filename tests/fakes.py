@@ -16,6 +16,12 @@ class FakeSpacy:
     def __init__(self, vocab):
         self.vocab = vocab
 
+    def add_skill(self, name):
+        if name in self.vocab:
+            return False
+        self.vocab.append(name)
+        return True
+
     def extract(self, text):
         out = []
         for name in self.vocab:

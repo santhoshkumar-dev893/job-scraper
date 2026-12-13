@@ -86,6 +86,17 @@ class SpacySkillExtractor:
 
         log.info("✅ SpacySkillExtractor loaded %d skills from database", loaded)
 
+    def add_skill(self, skill_name: str) -> bool:
+        """Teach the matcher one more skill during a run, so the next job
+        that mentions it is matched without the AI. False if already known."""
+        canonical = (skill_name or "").strip()
+        normalized = canonical.lower()
+        if not canonical or normalized in self._skill_names:
+            return False
+        self._matcher.add(normalized, [self._nlp.make_doc(canonical)])
+        self._skill_names[normalized] = canonical
+        return True
+
     def extract(self, text: str) -> list[SkillMatch]:
         """
         Extract skills from text.

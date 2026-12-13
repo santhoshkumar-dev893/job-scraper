@@ -63,6 +63,6 @@ def test_add_discovered_skills_upserts_pending_rows():
     assert n == 1
     rows, kw = calls[0]
     assert rows == [{"skill_name": "Tally ERP", "category": "discovered", "source": "llm",
-                     "confidence_score": 88, "validation_status": "pending",
+                     "confidence_score": 88, "validation_status": "llm_extracted",
                      "discovered_from_job_id": "adzuna:1"}]
     assert kw == {"on_conflict": "skill_name", "ignore_duplicates": True}

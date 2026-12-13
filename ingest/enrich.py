@@ -47,7 +47,7 @@ class EnrichStats:
 
 
 # A skill the AI found that isn't in the `skills` dictionary yet is saved
-# back there (as "pending") so the next run's rule matcher knows it, even
+# back there (status "llm_extracted") so the next run's rule matcher knows it, even
 # when the AI is off. These limits keep sentences and noise out.
 DISCOVER_MIN_CONFIDENCE = 0.7
 DISCOVER_MAX_WORDS = 4
@@ -183,7 +183,7 @@ class Enricher:
             canonical, category = self.lookup.get(raw.lower(), (raw, "uncategorized"))
             level = getattr(s.level, "value", s.level)
             if raw.lower() not in self.lookup and is_discoverable(raw, s.confidence):
-                self.discovered.setdefault(raw.lower(), (raw, float(s.confidence), self._current_job_id))
+                self._learn(raw, float(s.confidence))
             existing = merged.get(canonical.lower())
             if existing is None:
                 merged[canonical.lower()] = SkillDetail(
@@ -199,6 +199,16 @@ class Enricher:
                     existing.sources.append("llm")
         order = {"mandatory": 0, "preferred": 1, "optional": 2, UNSPECIFIED: 3}
         return sorted(merged.values(), key=lambda s: (order.get(s.requirement, 3), s.name.lower()))
+
+    def _learn(self, name: str, confidence: float) -> None:
+        """A new skill from the AI: remember it for the skills table (saved at
+        the end of the run) and teach the rule matcher now, so later jobs in
+        this same run find it without an AI call."""
+        self.discovered.setdefault(name.lower(), (name, confidence, self._current_job_id))
+        self.lookup[name.lower()] = (name, "discovered")
+        add = getattr(self.spacy, "add_skill", None)
+        if add is not None:
+            add(name)
 
     @staticmethod
     def _merge_facts(facts: JobFacts, llm_facts) -> JobFacts:
