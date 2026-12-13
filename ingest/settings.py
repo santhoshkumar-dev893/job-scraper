@@ -73,7 +73,11 @@ class Settings:
         ["software engineer", "backend engineer", "frontend engineer", "data engineer",
          "product manager", "devops engineer", "machine learning engineer"],
     ))
-    adzuna_locations: list[str] = field(default_factory=lambda: _list("ADZUNA_LOCATIONS", ["Bangalore"]))
+    adzuna_locations: list[str] = field(default_factory=lambda: _list(
+        "ADZUNA_LOCATIONS",
+        # South India first (Dec 2026). Change without code via the ADZUNA_LOCATIONS repo variable.
+        ["Chennai", "Coimbatore", "Madurai", "Bangalore", "Hyderabad", "Kochi"],
+    ))
     adzuna_max_days_old: int = field(default_factory=lambda: _int("ADZUNA_MAX_DAYS_OLD", 2))
     adzuna_max_pages: int = field(default_factory=lambda: _int("ADZUNA_MAX_PAGES", 3))
 
