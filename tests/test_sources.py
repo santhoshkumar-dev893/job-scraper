@@ -144,7 +144,7 @@ def test_bundled_companies_skip_boards_that_were_not_found():
     assert "postman" not in slugs and "browserstack" not in slugs
     entries = json.loads(path.read_text())["companies"]
     enabled = [e for e in entries if e.get("enabled", True)]
-    assert len(slugs) == len(enabled) == 71
+    assert len(slugs) == len(enabled) == 70
     # Every board we still read passed `check-companies`.
     assert all(e["verified"] for e in enabled)
 
