@@ -47,7 +47,7 @@ class EnrichStats:
 
 
 # A skill the AI found that isn't in the `skills` dictionary yet is saved
-# back there (as "pending") so the next run's rule matcher knows it, even
+# back there (status "llm_extracted") so the next run's rule matcher knows it, even
 # when the AI is off. These limits keep sentences and noise out.
 DISCOVER_MIN_CONFIDENCE = 0.7
 DISCOVER_MAX_WORDS = 4
