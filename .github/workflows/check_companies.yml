@@ -5,6 +5,16 @@ on:
   schedule:
     - cron: "0 3 * * 1"   # Mondays 08:30 IST
   workflow_dispatch:
+    inputs:
+      ats:
+        description: "Check only one ATS"
+        type: choice
+        options: [every, greenhouse, lever, ashby, workday]
+        default: every
+      include_disabled:
+        description: "Also check boards switched off in companies.json"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -12,9 +22,9 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -23,4 +33,10 @@ jobs:
       - name: Check boards
         env:
           INGEST_USER_AGENT: ${{ vars.INGEST_USER_AGENT }}
-        run: python -m ingest check-companies
+          ATS: ${{ inputs.ats || 'every' }}
+          INCLUDE_DISABLED: ${{ inputs.include_disabled && 'true' || 'false' }}
+        run: |
+          args=()
+          if [ "$ATS" != "every" ]; then args+=(--ats "$ATS"); fi
+          if [ "$INCLUDE_DISABLED" = "true" ]; then args+=(--all); fi
+          python -m ingest check-companies "${args[@]}"

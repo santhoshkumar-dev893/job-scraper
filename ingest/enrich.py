@@ -27,6 +27,8 @@ log = logging.getLogger(__name__)
 UNSPECIFIED = "unspecified"
 # Call the LLM when more than this share of found skills have no level.
 UNSPECIFIED_SHARE_FOR_LLM = 0.3
+# Stop calling the LLM for the rest of the run after this many failures in a row.
+MAX_CONSECUTIVE_LLM_FAILURES = 5
 
 
 class SkillMatcher(Protocol):
@@ -41,6 +43,26 @@ class EnrichStats:
     llm_skipped_rules_enough: int = 0
     llm_skipped_budget: int = 0
     llm_failed: int = 0
+    llm_disabled_reason: str | None = None
+
+
+# A skill the AI found that isn't in the `skills` dictionary yet is saved
+# back there (status "llm_extracted") so the next run's rule matcher knows it, even
+# when the AI is off. These limits keep sentences and noise out.
+DISCOVER_MIN_CONFIDENCE = 0.7
+DISCOVER_MAX_WORDS = 4
+DISCOVER_MAX_CHARS = 40
+
+
+def is_discoverable(name: str, confidence: float | None) -> bool:
+    words = name.split()
+    return (
+        2 <= len(name) <= DISCOVER_MAX_CHARS
+        and 1 <= len(words) <= DISCOVER_MAX_WORDS
+        and (confidence or 0) >= DISCOVER_MIN_CONFIDENCE
+        and any(c.isalpha() for c in name)
+        and not name.endswith((".", ":", ";"))
+    )
 
 
 class Enricher:
@@ -51,8 +73,13 @@ class Enricher:
         self.llm = llm
         self.llm_budget = llm_budget
         self.stats = EnrichStats()
+        self._consecutive_failures = 0
+        # New skills from the AI this run: lower-case name -> (name, confidence, job_id)
+        self.discovered: dict[str, tuple[str, float, str | None]] = {}
+        self._current_job_id: str | None = None
 
     def enrich(self, job: RawJob) -> tuple[str, Extraction]:
+        self._current_job_id = getattr(job, "job_id", None)
         description = html_to_markdown(job.description_html)
         cities = cities_in(job.location) or cities_in(description)
         facts = facts_from_rules(job, description, cities)
@@ -67,7 +94,7 @@ class Enricher:
         if not reasons:
             self.stats.llm_skipped_rules_enough += 1
             return description, extraction
-        if self.llm is None:
+        if self.llm is None or self.stats.llm_disabled_reason:
             extraction.status = "llm_disabled"
             return description, extraction
         if self.stats.llm_calls >= self.llm_budget:
@@ -84,7 +111,7 @@ class Enricher:
             result = self.llm.extract(description, known_skills=[s.name for s in skills], missing_facts=missing)
         except Exception:  # noqa: BLE001 - enrichment must not kill ingest
             log.exception("LLM extraction raised for %s", job.job_id)
-            self.stats.llm_failed += 1
+            self._record_failure("exception in extractor")
             extraction.status = "llm_failed"
             return description, extraction
 
@@ -96,14 +123,25 @@ class Enricher:
         extraction.model = getattr(result, "model", None)
         extraction.warnings.extend(result.warnings)
         if result.status not in ("ok", "partial"):
-            self.stats.llm_failed += 1
+            self._record_failure(getattr(self.llm, "fatal_error", None) or getattr(self.llm, "last_error", None))
             extraction.status = "llm_failed"
             return description, extraction
+        self._consecutive_failures = 0
 
         extraction.skills = self._merge_llm_skills(skills, result.skills)
         extraction.facts = self._merge_facts(facts, result.facts)
         extraction.status = "cached" if getattr(result, "cached", False) else f"llm_{result.status}"
         return description, extraction
+
+    def _record_failure(self, reason: str | None) -> None:
+        self.stats.llm_failed += 1
+        self._consecutive_failures += 1
+        fatal = getattr(self.llm, "fatal_error", None)
+        if fatal or self._consecutive_failures >= MAX_CONSECUTIVE_LLM_FAILURES:
+            self.stats.llm_disabled_reason = reason or "repeated failures"
+            log.error("Turning off LLM enrichment for this run after %d failure(s). Last error: %s. "
+                      "Jobs are still saved with rule-based results.",
+                      self._consecutive_failures, self.stats.llm_disabled_reason)
 
     # ---- rules ----
     def _rule_skills(self, description: str) -> list[SkillDetail]:
@@ -144,6 +182,8 @@ class Enricher:
             raw = s.name.strip()
             canonical, category = self.lookup.get(raw.lower(), (raw, "uncategorized"))
             level = getattr(s.level, "value", s.level)
+            if raw.lower() not in self.lookup and is_discoverable(raw, s.confidence):
+                self._learn(raw, float(s.confidence))
             existing = merged.get(canonical.lower())
             if existing is None:
                 merged[canonical.lower()] = SkillDetail(
@@ -159,6 +199,16 @@ class Enricher:
                     existing.sources.append("llm")
         order = {"mandatory": 0, "preferred": 1, "optional": 2, UNSPECIFIED: 3}
         return sorted(merged.values(), key=lambda s: (order.get(s.requirement, 3), s.name.lower()))
+
+    def _learn(self, name: str, confidence: float) -> None:
+        """A new skill from the AI: remember it for the skills table (saved at
+        the end of the run) and teach the rule matcher now, so later jobs in
+        this same run find it without an AI call."""
+        self.discovered.setdefault(name.lower(), (name, confidence, self._current_job_id))
+        self.lookup[name.lower()] = (name, "discovered")
+        add = getattr(self.spacy, "add_skill", None)
+        if add is not None:
+            add(name)
 
     @staticmethod
     def _merge_facts(facts: JobFacts, llm_facts) -> JobFacts:

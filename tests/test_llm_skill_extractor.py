@@ -160,3 +160,80 @@ def test_api_key_matches_model_provider(monkeypatch):
     assert config.api_key_for_model("accounts/fireworks/models/x") == "fw"
     assert config.api_key_for_model("gemini/gemini-2.5-flash") == "gm"
     assert config.api_key_for_model("mistral/foo") == "generic"
+
+
+class FakeStatusError(Exception):
+    def __init__(self, msg, status):
+        super().__init__(msg)
+        self.status_code = status
+
+
+def test_auth_error_is_fatal_and_stops_further_calls():
+    ex, fn = make(FakeStatusError("Unauthorized: invalid api key fw_abcdefghijklmnop", 401))
+    assert ex.extract(DESC).status == "failed"
+    assert ex.fatal_error and "fw_***" in ex.fatal_error and "abcdefghijklmnop" not in ex.fatal_error
+    r = ex.extract(DESC + " other job")
+    assert r.status == "failed" and len(fn.calls) == 1
+
+
+def test_schema_rejection_falls_back_to_json_mode():
+    ex, fn = make(FakeStatusError("response_format json_schema is not supported for this model", 400), GOOD)
+    r = ex.extract(DESC)
+    assert r.status == "ok"
+    assert fn.calls[0]["response_format"]["type"] == "json_schema"
+    assert fn.calls[1]["response_format"] == {"type": "json_object"}
+
+
+def test_error_message_is_logged_not_just_type(caplog):
+    ex, _ = make(FakeStatusError("weird failure", 400))
+    ex.extract(DESC)
+    assert "weird failure" in caplog.text and "HTTP 400" in caplog.text
+
+
+def test_gemini_uses_json_mode_no_thinking_and_pacing():
+    sleeps = []
+    fn = Completion(GOOD, GOOD)
+    ex = LLMSkillExtractor(model="gemini/gemini-2.5-flash", api_key="k", completion_fn=fn,
+                           cache=MemoryCache(), sleep=sleeps.append)
+    ex.min_interval_s = 7
+    ex.extract(DESC, use_cache=False)
+    ex.extract(DESC, use_cache=False)
+    assert fn.calls[0]["response_format"] == {"type": "json_object"}
+    assert fn.calls[0]["reasoning_effort"] == "none"
+    assert len(sleeps) == 1 and 0 < sleeps[0] <= 7
+
+
+def test_daily_quota_is_fatal_without_retries():
+    err = litellm.RateLimitError("Quota exceeded for metric GenerateRequestsPerDayPerProjectPerModel",
+                                 llm_provider="gemini", model="m")
+    ex, fn = make(err, GOOD)
+    assert ex.extract(DESC).status == "failed"
+    assert ex.fatal_error and len(fn.calls) == 1
+
+
+def test_default_model_is_gemini_and_uses_gemini_key(monkeypatch):
+    import config
+    monkeypatch.setenv("GEMINI_API_KEY", "gm")
+    assert config.api_key_for_model("gemini/gemini-2.5-flash") == "gm"
+
+
+def test_empty_llm_enabled_env_means_enabled(monkeypatch):
+    from ingest.settings import Settings
+    monkeypatch.setenv("INGEST_LLM_ENABLED", "")
+    assert Settings().llm_enabled
+    monkeypatch.setenv("INGEST_LLM_ENABLED", "false")
+    assert not Settings().llm_enabled
+
+
+def test_default_model_is_a_current_gemini_model(monkeypatch):
+    import importlib
+
+    import config
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    try:
+        assert importlib.reload(config).LLM_MODEL == "gemini/gemini-3.5-flash-lite"
+        monkeypatch.setenv("LLM_MODEL", "anthropic/claude-haiku-5-5")
+        assert importlib.reload(config).LLM_MODEL == "anthropic/claude-haiku-5-5"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)

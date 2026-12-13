@@ -20,6 +20,13 @@ current terms before launch.
 Only jobs located in India are kept (`INGEST_COUNTRIES`). Postings with several
 locations are kept if any of them is in India.
 
+Only tech, data, product and product-design roles are kept (`ingest/roles.py`),
+decided from the title and department before any LLM call. Sales, marketing, HR,
+finance, risk, support and similar roles are dropped and counted in
+`jobs_filtered_role`. Jobs of those kinds stored by earlier runs are soft-closed
+the next time their company's feed is read. Set `INGEST_ROLE_FILTER=all` (or pass
+`--all-roles`) to keep every role.
+
 LinkedIn and CareersFuture scraping were removed: LinkedIn's terms forbid
 scraping, and CareersFuture is Singapore-only.
 
@@ -50,7 +57,22 @@ Stored per job: `skills` (names, for existing readers), `skills_detail`
 - **Dedup.** Job ids are `<provider>:<source id>`, unique per source. Only the ids in the current feed are looked up, not the whole table. The same company, title and city from a second source is stored with `duplicate_of` pointing at the first; the app should filter `duplicate_of IS NULL`.
 - **Liveness.** After each complete ATS feed, that board's jobs not in the feed are soft-closed (`is_active=false`, `closed_at`). `job_manager.py` closes feed jobs unseen for 7 days and expires Adzuna results after 30 days. Nothing is deleted, so saved and applied jobs keep working.
 - **Polite HTTP.** Honest user agent (`INGEST_USER_AGENT`; include a contact URL), at least 1 second between requests to the same host, backoff on 429/5xx honouring `Retry-After`.
+- **LLM failures.** Errors are logged with their status and message (keys masked). A bad key, unknown model or billing error turns the LLM off for the rest of the run, as do 5 failures in a row; jobs are still saved with rule-based results and `extraction_status = llm_failed` / `llm_disabled`. If a model rejects JSON-schema output, the extractor falls back to plain JSON mode.
 - **Run log.** Each run writes counts to `ingest_runs` (jobs found, saved, closed, LLM calls, cache hits, errors) for monitoring.
+
+## Choosing the LLM
+
+Set `LLM_MODEL` (repository variable, or `.env` locally) and the matching key. The key is picked from the model's provider prefix.
+
+| Provider | `LLM_MODEL` example | Key secret |
+| --- | --- | --- |
+| Fireworks | `fireworks_ai/accounts/fireworks/models/glm-5p3-flash` | `FIREWORKS_API_KEY` |
+| Anthropic (Claude) | `anthropic/claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
+| Google Gemini | `gemini/gemini-3.5-flash-lite` | `GEMINI_API_KEY` |
+
+The default is `gemini/gemini-3.5-flash-lite` on Google's free tier, for development. On Gemini the extractor uses JSON mode with thinking turned off, waits 7 seconds between calls (`LLM_MIN_INTERVAL_SECONDS`) to stay under the per-minute limit, and stops calling for the rest of the run when the daily quota is used up. `INGEST_LLM_MAX_CALLS_PER_RUN` defaults to 100. Free-tier requests may be used by Google to improve its models: job posts are public, but never send users' resumes or personal data to a free tier. Switch to a paid model for production.
+
+Use a small, fast model: the task is extraction, not writing. See `.env.example`. Check that the key works with `python -m ingest test-llm`.
 
 ## Commands
 
@@ -59,6 +81,7 @@ python -m ingest run                         # full run
 python -m ingest run --dry-run               # no database, print what would be saved
 python -m ingest run --source ats --company Sprinto --limit 5
 python -m ingest check-companies             # verify every board slug
+python -m ingest test-llm                     # one LLM call; prints the exact error if it fails
 pytest                                       # unit tests (no network, no database)
 ```
 

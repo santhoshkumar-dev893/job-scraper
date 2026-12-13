@@ -87,3 +87,11 @@ def test_facts_prefer_structured_salary_and_workplace():
     assert (facts.exp_min_years, facts.exp_max_years) == (4.0, 6.0)
     assert facts.work_mode == "hybrid"
     assert facts.city == "Bengaluru"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("We disbursed 10L loans last year; salary is competitive", (None, None)),
+    ("CTC ₹10L - 14L", (10.0, 14.0)),
+])
+def test_bare_l_needs_rupee_sign(text, expected):
+    assert ctc_from_text(text) == expected

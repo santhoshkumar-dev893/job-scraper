@@ -59,3 +59,49 @@ def test_cache_hits_do_not_count_against_budget():
 def test_no_llm_configured():
     _, ex = make(None).enrich(raw_job(description_html="<p>Python</p>"))
     assert ex.status == "llm_disabled"
+
+
+def test_llm_turned_off_after_repeated_failures():
+    from ingest.enrich import MAX_CONSECUTIVE_LLM_FAILURES
+    llm = FakeLLM(status="failed")
+    e = make(llm, budget=100)
+    for i in range(MAX_CONSECUTIVE_LLM_FAILURES + 5):
+        e.enrich(raw_job(i, description_html="<p>Python</p>"))
+    assert len(llm.requests) == MAX_CONSECUTIVE_LLM_FAILURES
+    assert e.stats.llm_disabled_reason
+
+
+def test_fatal_error_turns_llm_off_immediately():
+    llm = FakeLLM(status="failed")
+    llm.fatal_error = "AuthenticationError (HTTP 401)"
+    e = make(llm)
+    for i in range(3):
+        e.enrich(raw_job(i, description_html="<p>Python</p>"))
+    assert len(llm.requests) == 1 and "401" in e.stats.llm_disabled_reason
+
+
+def test_new_ai_skills_are_collected_for_the_dictionary():
+    llm = FakeLLM(skills=[
+        skill("Python"),                       # already in the dictionary
+        skill("Tally ERP"),                    # new: kept
+        skill("GST filing", confidence=0.5),   # too unsure: skipped
+        skill("Strong communication skills with clients and vendors"),  # a sentence: skipped
+    ], facts=facts(exp_min_years=1))
+    e = make(llm)
+    e.enrich(raw_job(description_html="<p>Python, Tally ERP</p>"))
+    assert list(e.discovered) == ["tally erp"]
+    name, conf, job_id = e.discovered["tally erp"]
+    assert (name, conf, job_id) == ("Tally ERP", 0.9, "greenhouse:1")
+
+
+def test_a_new_ai_skill_is_matched_by_rules_in_the_next_job_of_the_same_run():
+    llm = FakeLLM(skills=[skill("Tally ERP")], facts=facts(exp_min_years=1))
+    e = make(llm)
+    e.enrich(raw_job(i="1", description_html="<p>Accounts work in Tally ERP</p>"))
+    assert llm.calls == 1
+
+    # Second job: the rule matcher now knows Tally ERP, with no AI help.
+    e.llm = None
+    _, ex = e.enrich(raw_job(i="2", description_html="<h2>Requirements</h2><ul><li>Tally ERP</li></ul><p>2-4 years</p>"))
+    assert [s.name for s in ex.skills] == ["Tally ERP"]
+    assert ex.skills[0].sources == ["spacy"]

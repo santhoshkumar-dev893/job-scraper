@@ -7,10 +7,11 @@ midway loses at most one batch.
 """
 from __future__ import annotations
 
+import html
 import logging
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Iterable
+from typing import Callable, Iterable
 
 from ingest.enrich import Enricher
 from ingest.models import RawJob
@@ -28,6 +29,7 @@ class RunSummary:
     units_failed: int = 0
     units_not_found: int = 0
     jobs_listed: int = 0
+    jobs_filtered_role: int = 0    # listed but not a target role (never enriched or saved)
     jobs_existing: int = 0
     jobs_new_saved: int = 0
     jobs_new_skipped_cap: int = 0
@@ -38,6 +40,7 @@ class RunSummary:
     llm_skipped_rules_enough: int = 0
     llm_skipped_budget: int = 0
     llm_failed: int = 0
+    llm_disabled_reason: str | None = None
     errors: list[str] = field(default_factory=list)
     aborted: str | None = None
 
@@ -53,13 +56,15 @@ class RunSummary:
 
 class Pipeline:
     def __init__(self, sources: Iterable[Source], enricher: Enricher, store: JobStore | None,
-                 save_batch_size: int = 10, max_new_jobs: int = 500, dry_run: bool = False):
+                 save_batch_size: int = 10, max_new_jobs: int = 500, dry_run: bool = False,
+                 role_filter: Callable[[RawJob], bool] | None = None):
         self.sources = list(sources)
         self.enricher = enricher
         self.store = store
         self.batch_size = max(1, save_batch_size)
         self.max_new = max_new_jobs
         self.dry_run = dry_run or store is None
+        self.role_filter = role_filter
         self.summary = RunSummary()
         self._run_started: datetime | None = None
         # dedup_key -> job_id for jobs stored in this run (catches cross-source repeats within a run)
@@ -85,9 +90,14 @@ class Pipeline:
             self.summary.llm_skipped_rules_enough = st.llm_skipped_rules_enough
             self.summary.llm_skipped_budget = st.llm_skipped_budget
             self.summary.llm_failed = st.llm_failed
+            self.summary.llm_disabled_reason = st.llm_disabled_reason
             self.summary.finished_at = now_utc().isoformat()
             if self.store and not self.dry_run:
+                self.store.add_discovered_skills(list(self.enricher.discovered.values()))
                 self.store.record_run(self.summary.to_dict())
+            elif self.enricher.discovered:
+                log.info("[dry-run] would add %d new skill(s): %s", len(self.enricher.discovered),
+                         ", ".join(sorted(n for n, _, _ in self.enricher.discovered.values())[:20]))
         return self.summary
 
     # ------------------------------------------------------------------ #
@@ -106,11 +116,19 @@ class Pipeline:
 
         jobs: list[RawJob] = []
         for job in result.jobs:
+            job.title = html.unescape(job.title or "").strip()
+            job.company = html.unescape(job.company or "").strip()
             if job.job_id in self._seen_job_ids or not job.title or not job.url:
                 continue
             self._seen_job_ids.add(job.job_id)
             jobs.append(job)
         s.jobs_listed += len(jobs)
+        if self.role_filter is not None:
+            # Dropped jobs are not marked seen, so ones stored by earlier runs get
+            # soft-closed below when the feed is complete.
+            kept = [j for j in jobs if self.role_filter(j)]
+            s.jobs_filtered_role += len(jobs) - len(kept)
+            jobs = kept
         if not jobs:
             if result.complete and result.ok:
                 self._close_missing(result)

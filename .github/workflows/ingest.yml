@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v5
         with:
@@ -51,10 +51,18 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
+          INGEST_LLM_ENABLED: ${{ vars.INGEST_LLM_ENABLED }}
+          INGEST_LLM_MAX_CALLS_PER_RUN: ${{ vars.INGEST_LLM_MAX_CALLS_PER_RUN }}
           ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
           ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          # Optional repo variables; empty = the defaults in ingest/settings.py.
+          ADZUNA_LOCATIONS: ${{ vars.ADZUNA_LOCATIONS }}
+          ADZUNA_QUERIES: ${{ vars.ADZUNA_QUERIES }}
           INGEST_USER_AGENT: ${{ vars.INGEST_USER_AGENT }}
+          INGEST_ROLE_FILTER: ${{ vars.INGEST_ROLE_FILTER }}
           PYTHONUNBUFFERED: "1"
           SOURCE: ${{ github.event.inputs.source || 'all' }}
           LIMIT: ${{ github.event.inputs.limit }}
@@ -69,7 +77,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ingest-logs-${{ github.run_number }}
           path: logs/
@@ -78,7 +86,7 @@ jobs:
 
       - name: Open an issue on failure
         if: failure() && github.event_name == 'schedule'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             await github.rest.issues.create({

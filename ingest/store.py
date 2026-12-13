@@ -33,6 +33,18 @@ def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Providers whose description text is used only to find skills, experience and
+# city, and never stored or shown: the app shows those facts and sends people
+# to the employer's own job page (the employer's site terms cover its text).
+LINK_ONLY_PROVIDERS = {"workday"}
+
+
+def shown_description(job: RawJob, description: str) -> str:
+    if job.provider in LINK_ONLY_PROVIDERS:
+        return f"Read the full job description on {job.company}'s careers site (Apply opens it)."
+    return description
+
+
 def to_row(job: RawJob, description: str, extraction: Extraction, seen_at: datetime) -> dict[str, Any]:
     f = extraction.facts
     return {
@@ -46,7 +58,7 @@ def to_row(job: RawJob, description: str, extraction: Extraction, seen_at: datet
         "city": f.city,
         "cities": f.cities,
         "work_mode": f.work_mode,
-        "description": description,
+        "description": shown_description(job, description),
         "apply_url": job.url,
         "posted_at": job.posted_at.isoformat() if job.posted_at else None,
         "department": job.department,
@@ -146,6 +158,29 @@ class JobStore:
         if closed:
             log.info("%s/%s: closed %d jobs no longer listed", provider, company_key, closed)
         return closed
+
+    def add_discovered_skills(self, skills: list[tuple[str, float, str | None]]) -> int:
+        """Save skills the AI found that the `skills` table doesn't have yet,
+        as "llm_extracted", so the next run's rule matcher (and the app's skill
+        suggestions) know them. Existing names are left alone. Best-effort."""
+        if not skills:
+            return 0
+        rows = [{
+            "skill_name": name,
+            "category": "discovered",
+            "source": "llm",
+            "confidence_score": max(0, min(100, round(conf * 100))),
+            "validation_status": "llm_extracted",
+            "discovered_from_job_id": job_id,
+        } for name, conf, job_id in skills]
+        try:
+            for chunk in _chunks(rows):
+                self.client.table("skills").upsert(chunk, on_conflict="skill_name", ignore_duplicates=True).execute()
+        except Exception as e:  # noqa: BLE001
+            log.warning("Could not save discovered skills: %s", e)
+            return 0
+        log.info("Saved %d new skill(s) found by the AI to the skills table", len(rows))
+        return len(rows)
 
     def record_run(self, summary: dict[str, Any]) -> None:
         """Best-effort run log for monitoring. Failure here does not fail the run."""

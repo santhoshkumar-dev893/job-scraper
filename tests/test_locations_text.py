@@ -33,3 +33,10 @@ def test_dedup_key_ignores_company_suffix_but_keeps_city():
     b = dedup_key("Acme", "Senior Backend Engineer", "Bengaluru")
     c = dedup_key("Acme", "Senior Backend Engineer", "Pune")
     assert a == b and a != c
+
+
+def test_south_india_cities():
+    assert cities_in("Madurai, Tamil Nadu") == ["Madurai"]
+    assert cities_in("Kovai") == ["Coimbatore"]
+    assert cities_in("Infopark, Ernakulam") == ["Kochi"]
+    assert cities_in("Chennai / Hyderabad") == ["Chennai", "Hyderabad"]
