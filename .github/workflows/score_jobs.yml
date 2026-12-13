@@ -13,7 +13,7 @@ jobs:
 
     steps:
       - name: Checkout repository code
-        uses: actions/checkout@v4 # Checks out your code
+        uses: actions/checkout@v7 # Checks out your code
 
       - name: Set up Python
         uses: actions/setup-python@v5
