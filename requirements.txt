@@ -25,7 +25,7 @@ spacy>=3.7.0
 markdownify>=0.11.0
 
 # Testing (optional, for development)
-pytest>=7.4.0
+pytest>=9.2.0
 
 # Note: google-genai and playwright are not currently used in the codebase
 # Uncomment if needed in the future:
