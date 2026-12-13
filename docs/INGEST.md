@@ -20,12 +20,12 @@ current terms before launch.
 Only jobs located in India are kept (`INGEST_COUNTRIES`). Postings with several
 locations are kept if any of them is in India.
 
-Only tech, data, product and product-design roles are kept (`ingest/roles.py`),
-decided from the title and department before any LLM call. Sales, marketing, HR,
-finance, risk, support and similar roles are dropped and counted in
-`jobs_filtered_role`. Jobs of those kinds stored by earlier runs are soft-closed
-the next time their company's feed is read. Set `INGEST_ROLE_FILTER=all` (or pass
-`--all-roles`) to keep every role.
+Every kind of job is kept (accounts, sales, nursing, teaching, civil, IT...).
+Adzuna is asked for **all new jobs in each city** (`ADZUNA_QUERIES=all`, up to
+`ADZUNA_MAX_PAGES` pages of 50) and its category ("Accounting & Finance",
+"Teaching") is saved as the job's `department`. Set `ADZUNA_QUERIES` to
+keywords ("accountant,nurse") to narrow it, or `INGEST_ROLE_FILTER=tech`
+(`ingest/roles.py`) to keep only tech, data and product roles again.
 
 LinkedIn and CareersFuture scraping were removed: LinkedIn's terms forbid
 scraping, and CareersFuture is Singapore-only.

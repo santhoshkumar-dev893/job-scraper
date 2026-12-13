@@ -49,6 +49,8 @@ def parse_adzuna(payload: dict[str, Any], countries: list[str], currency: str = 
             description_html=item.get("description") or "",
             posted_at=parse_iso(item.get("created")),
             employment_type=item.get("contract_time"),
+            # Adzuna's category ("Accounting & Finance Jobs", "Teaching Jobs") is the job type.
+            department=_category(item),
             # Adzuna estimates salary when the ad has none; only keep stated salaries.
             salary_min=None if predicted else item.get("salary_min"),
             salary_max=None if predicted else item.get("salary_max"),
@@ -57,6 +59,16 @@ def parse_adzuna(payload: dict[str, Any], countries: list[str], currency: str = 
             raw={"category": (item.get("category") or {}).get("label")},
         ))
     return jobs
+
+
+ALL_JOBS = "all"   # query meaning "no keyword": every job in the city
+
+
+def _category(item: dict[str, Any]) -> str | None:
+    label = ((item.get("category") or {}).get("label") or "").strip()
+    if not label or label.lower() in ("unknown", "other/general jobs"):
+        return None
+    return label[:-5] if label.endswith(" Jobs") else label
 
 
 class AdzunaSource:
@@ -81,18 +93,19 @@ class AdzunaSource:
                 yield self.fetch_query(what, where)
 
     def fetch_query(self, what: str, where: str) -> FetchResult:
-        key = f"{what} @ {where}"
+        key = f"{'all jobs' if what.lower() == ALL_JOBS else what} @ {where}"
         jobs: list[RawJob] = []
         for page in range(1, self.max_pages + 1):
             params = {
                 "app_id": self.app_id,
                 "app_key": self.app_key,
-                "what": what,
                 "where": where,
                 "results_per_page": RESULTS_PER_PAGE,
                 "max_days_old": self.max_days_old,
                 "sort_by": "date",
             }
+            if what.lower() != ALL_JOBS:
+                params["what"] = what
             try:
                 payload = self.http.get_json(ADZUNA_URL.format(country=self.country, page=page), params=params)
             except HttpError as e:

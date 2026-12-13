@@ -62,7 +62,7 @@ class Settings:
     countries: list[str] = field(default_factory=lambda: _list("INGEST_COUNTRIES", ["India"]))
     # "tech" keeps only tech, data, product and product-design roles (see ingest/roles.py).
     # "all" keeps every role. Empty counts as unset.
-    role_filter: str = field(default_factory=lambda: (os.environ.get("INGEST_ROLE_FILTER") or "tech").lower())
+    role_filter: str = field(default_factory=lambda: (os.environ.get("INGEST_ROLE_FILTER") or "all").lower())
 
     # --- Adzuna (licensed aggregator API, optional) ---
     adzuna_app_id: str | None = field(default_factory=lambda: os.environ.get("ADZUNA_APP_ID"))
@@ -70,8 +70,10 @@ class Settings:
     adzuna_country: str = field(default_factory=lambda: os.environ.get("ADZUNA_COUNTRY", "in"))
     adzuna_queries: list[str] = field(default_factory=lambda: _list(
         "ADZUNA_QUERIES",
-        ["software engineer", "backend engineer", "frontend engineer", "data engineer",
-         "product manager", "devops engineer", "machine learning engineer"],
+        # "all" = every new job in each city, of any kind (accounts, nursing,
+        # teaching, civil, sales, IT...). Adzuna's category becomes the job's
+        # department. Keywords ("accountant,nurse") narrow it down instead.
+        ["all"],
     ))
     adzuna_locations: list[str] = field(default_factory=lambda: _list(
         "ADZUNA_LOCATIONS",
@@ -79,7 +81,7 @@ class Settings:
         ["Chennai", "Coimbatore", "Madurai", "Bangalore", "Hyderabad", "Kochi"],
     ))
     adzuna_max_days_old: int = field(default_factory=lambda: _int("ADZUNA_MAX_DAYS_OLD", 2))
-    adzuna_max_pages: int = field(default_factory=lambda: _int("ADZUNA_MAX_PAGES", 3))
+    adzuna_max_pages: int = field(default_factory=lambda: _int("ADZUNA_MAX_PAGES", 10))
 
     # --- Run behaviour ---
     save_batch_size: int = field(default_factory=lambda: _int("INGEST_SAVE_BATCH_SIZE", 10))
