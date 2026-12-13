@@ -220,3 +220,27 @@ def test_shipped_company_list_loads():
     assert len(companies) >= 70
     assert all(c.ats in ("greenhouse", "lever", "ashby", "workday") for c in companies)
     assert len({(c.ats, c.slug.lower()) for c in companies}) == len(companies)
+
+
+def test_adzuna_all_jobs_query_sends_no_keyword_and_keeps_category():
+    seen = []
+    payload = {"results": [{"id": "9", "title": "Staff Nurse", "location": {"display_name": "Chennai, Tamil Nadu"},
+                            "company": {"display_name": "City Hospital"}, "redirect_url": "https://adzuna/9",
+                            "description": "Patient care", "category": {"label": "Healthcare & Nursing Jobs"}}]}
+
+    def handler(request):
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json=payload)
+    src = AdzunaSource(_client(handler), "id", "key", "in", ["all"], ["Chennai"], ["India"])
+    (result,) = list(src.fetch())
+    assert "what" not in seen[0] and seen[0]["where"] == "Chennai"
+    assert result.key == "all jobs @ Chennai"
+    assert result.jobs[0].department == "Healthcare & Nursing"
+
+
+def test_default_settings_keep_every_job_type(monkeypatch):
+    from ingest import settings
+    for name in ("INGEST_ROLE_FILTER", "ADZUNA_QUERIES"):
+        monkeypatch.delenv(name, raising=False)
+    cfg = settings.load()
+    assert cfg.role_filter == "all" and cfg.adzuna_queries == ["all"]

@@ -138,11 +138,15 @@ class JobStore:
         log.info("Saved %d jobs", len(rows))
 
     def mark_seen(self, job_ids: list[str], seen_at: datetime) -> None:
-        """Record that these jobs are still listed. Reopens jobs that had been closed."""
+        """Record that these jobs are still listed. Reopens jobs that had been closed
+        (missing from a feed for a while), but never ones expired for age."""
         for chunk in _chunks(sorted(set(job_ids))):
             self._run("mark_seen", lambda c=chunk: self.client.table(self.table)
                       .update({"last_seen_at": seen_at.isoformat(), "is_active": True, "closed_at": None})
-                      .in_("job_id", c).execute())
+                      .in_("job_id", c)
+                      # job_state is NULL on most open rows; neq alone would skip them.
+                      .or_("job_state.is.null,job_state.neq.expired")
+                      .execute())
 
     def close_missing(self, provider: str, company_key: str, run_started: datetime) -> int:
         """Soft-close jobs of one board that were not in this run's complete feed.

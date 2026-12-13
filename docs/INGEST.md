@@ -20,12 +20,12 @@ current terms before launch.
 Only jobs located in India are kept (`INGEST_COUNTRIES`). Postings with several
 locations are kept if any of them is in India.
 
-Only tech, data, product and product-design roles are kept (`ingest/roles.py`),
-decided from the title and department before any LLM call. Sales, marketing, HR,
-finance, risk, support and similar roles are dropped and counted in
-`jobs_filtered_role`. Jobs of those kinds stored by earlier runs are soft-closed
-the next time their company's feed is read. Set `INGEST_ROLE_FILTER=all` (or pass
-`--all-roles`) to keep every role.
+Every kind of job is kept (accounts, sales, nursing, teaching, civil, IT...).
+Adzuna is asked for **all new jobs in each city** (`ADZUNA_QUERIES=all`, up to
+`ADZUNA_MAX_PAGES` pages of 50) and its category ("Accounting & Finance",
+"Teaching") is saved as the job's `department`. Set `ADZUNA_QUERIES` to
+keywords ("accountant,nurse") to narrow it, or `INGEST_ROLE_FILTER=tech`
+(`ingest/roles.py`) to keep only tech, data and product roles again.
 
 LinkedIn and CareersFuture scraping were removed: LinkedIn's terms forbid
 scraping, and CareersFuture is Singapore-only.
@@ -55,6 +55,7 @@ Stored per job: `skills` (names, for existing readers), `skills_detail`
 - **No silent failures.** Database errors are retried three times, then stop the run with exit code 2. If more than half the sources fail (`INGEST_MAX_SOURCE_FAILURE_RATIO`), the run exits 1. The scheduled workflow opens a GitHub issue on failure. A board slug that returns 404 is reported but does not fail the run.
 - **Small batches.** New jobs are saved every `INGEST_SAVE_BATCH_SIZE` (10), so a crash loses at most one batch.
 - **Dedup.** Job ids are `<provider>:<source id>`, unique per source. Only the ids in the current feed are looked up, not the whole table. The same company, title and city from a second source is stored with `duplicate_of` pointing at the first; the app should filter `duplicate_of IS NULL`.
+- **Freshness.** Search results (Adzuna) posted more than `JOB_FRESH_DAYS` (7) days ago are never saved, and `job_manager.py` expires stored ones every night. Company-board jobs are proven open by each day's feed, so they stay while listed, up to `JOB_BOARD_MAX_DAYS` (30) (no posted date: the day we first saw it counts). Expired jobs are not reopened even if a feed still lists them. The app only reads `is_active` rows, so they stop being shown and scored. Run `supabase_setup/ingest_v2_4.sql` (adds `ingest_runs.jobs_filtered_stale`).
 - **Liveness.** After each complete ATS feed, that board's jobs not in the feed are soft-closed (`is_active=false`, `closed_at`). `job_manager.py` closes feed jobs unseen for 7 days and expires Adzuna results after 30 days. Nothing is deleted, so saved and applied jobs keep working.
 - **Polite HTTP.** Honest user agent (`INGEST_USER_AGENT`; include a contact URL), at least 1 second between requests to the same host, backoff on 429/5xx honouring `Retry-After`.
 - **LLM failures.** Errors are logged with their status and message (keys masked). A bad key, unknown model or billing error turns the LLM off for the rest of the run, as do 5 failures in a row; jobs are still saved with rule-based results and `extraction_status = llm_failed` / `llm_disabled`. If a model rejects JSON-schema output, the extractor falls back to plain JSON mode.
