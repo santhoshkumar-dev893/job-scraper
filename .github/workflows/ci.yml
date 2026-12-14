@@ -36,7 +36,7 @@ jobs:
       - name: Lint
         run: >
           ruff check --select E9,F --target-version py313
-          ingest tests extraction_cache.py llm_skill_extractor.py job_manager.py skill_schema.py config.py
+          ingest tests extraction_cache.py llm_skill_extractor.py job_manager.py daily_report.py skill_schema.py config.py
 
       # Unit tests use no network, database or API keys.
       - name: Unit tests
