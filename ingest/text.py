@@ -75,3 +75,87 @@ def dedup_key(company: str, title: str, city: str | None) -> str:
     title_norm = re.sub(r"[^a-z0-9]+", " ", (title or "").lower())
     raw = f"{norm(company)}|{normalize_ws(title_norm)}|{(city or '').lower()}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+# ---- Trimming a posting before the AI reads it ----
+# Sections that say nothing about the job's skills, facts or profile.
+_DROP_SECTION = re.compile(
+    r"benefit|perk|what we offer|we offer|why join|why work|life at|our culture|culture|"
+    r"equal (employment )?opportunit|\beeo\b|diversity|inclusion|accommodation|privacy|"
+    r"how to apply|application process|hiring process|interview process|disclaimer|"
+    r"recruitment fraud|beware|note to (agencies|recruiters)",
+    re.IGNORECASE,
+)
+# About-the-company sections: the first lines often name the industry (the job's domain).
+_ABOUT_SECTION = re.compile(
+    r"^about (?!(the |this )?(role|job|position|opportunity|you|the candidate))[\w&.,'\- ]{1,40}$|"
+    r"who we are|our company|company overview",
+    re.IGNORECASE,
+)
+# Boilerplate paragraphs that can appear anywhere.
+_DROP_PARAGRAPH = re.compile(
+    r"equal opportunity employer|without regard to (race|religion|gender)|reasonable accommodation|"
+    r"we (do not|don't) (charge|ask for) (any )?(fee|money)|privacy (policy|notice)",
+    re.IGNORECASE,
+)
+ABOUT_KEEP_CHARS = 400
+TRIM_MAX_CHARS = 6000
+
+
+def _heading_text(line: str) -> str | None:
+    """The heading text if this line is a heading: '## X', '**X**', or a short 'X:' line."""
+    s = line.strip()
+    if s.startswith("#"):
+        return s.lstrip("#").strip().strip("*").strip()
+    m = re.fullmatch(r"\*\*(.{2,60}?)\*\*:?", s)
+    if m:
+        return m.group(1).strip()
+    if s.endswith(":") and 2 <= len(s) <= 60 and not s.startswith(("-", "*")):
+        return s[:-1].strip()
+    return None
+
+
+def _cut_at_sentence(line: str, limit: int) -> str:
+    """The start of `line`, cut at the last sentence end within `limit` characters
+    (or the last word if there is none). Always a prefix, so it stays word for word."""
+    head = line[:limit]
+    ends = [m.end() for m in re.finditer(r"[.!?](\s|$)", head)]
+    if ends:
+        return head[: ends[-1]].rstrip()
+    space = head.rfind(" ")
+    return head[:space] if space > 0 else head
+
+
+def trim_for_ai(markdown: str, max_chars: int = TRIM_MAX_CHARS) -> str:
+    """Keep what the AI needs (role, duties, requirements, pay, place, the first
+    lines about the company) and drop benefits, legal and how-to-apply text.
+
+    Lines are kept word for word, so evidence the AI quotes is still found in
+    the original posting."""
+    if not markdown:
+        return ""
+    out: list[str] = []
+    mode = "keep"            # keep | drop | about
+    about_used = 0
+    for line in markdown.splitlines():
+        heading = _heading_text(line)
+        if heading is not None:
+            if _DROP_SECTION.search(heading):
+                mode = "drop"
+                continue
+            mode = "about" if _ABOUT_SECTION.search(heading) else "keep"
+            about_used = 0
+            out.append(line)
+            continue
+        if mode == "drop" or _DROP_PARAGRAPH.search(line):
+            continue
+        if mode == "about":
+            room = ABOUT_KEEP_CHARS - about_used
+            if room <= 0:
+                continue
+            if len(line) > room:
+                line = _cut_at_sentence(line, room)
+            about_used += len(line)
+        out.append(line)
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+    return text[:max_chars]

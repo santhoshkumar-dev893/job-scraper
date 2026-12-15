@@ -17,7 +17,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 
 # Bump this when the extraction prompt or rules change in a way that should
 # invalidate cached extractions. It is part of the extraction cache key.
-EXTRACTION_VERSION = "2026-12-04.1"
+EXTRACTION_VERSION = "2026-12-15.1"
 
 
 def _int(name: str, default: int) -> int:
@@ -98,7 +98,23 @@ class Settings:
     # --- LLM ---
     # Empty counts as unset (GitHub passes "" for a missing variable).
     llm_enabled: bool = field(default_factory=lambda: (os.environ.get("INGEST_LLM_ENABLED") or "true").lower() != "false")
-    llm_max_calls_per_run: int = field(default_factory=lambda: _int("INGEST_LLM_MAX_CALLS_PER_RUN", 100))
+    # AI REQUESTS per daily run (a request reads up to llm_batch_size jobs).
+    # Gemini 3.x Flash-Lite free tier: 500 requests a day. 330 for the daily run
+    # plus up to 5 an hour for catch-ups (120) stays under it. Raise with billing on.
+    llm_max_calls_per_run: int = field(default_factory=lambda: _int("INGEST_LLM_MAX_CALLS_PER_RUN", 330))
+    # Jobs per AI request. 5 x 330 = up to ~1,650 jobs read a day on the free tier.
+    llm_batch_size: int = field(default_factory=lambda: _int("INGEST_LLM_BATCH_SIZE", 5))
+    # AI requests per hourly `enrich-pending` run.
+    pending_max_calls: int = field(default_factory=lambda: _int("INGEST_PENDING_MAX_CALLS", 5))
+    # "llm": the AI reads every job and jobs stay hidden until it has (default).
+    # "rules": the old dictionary + rules mode, AI only for gaps.
+    skills_source: str = field(default_factory=lambda: (os.environ.get("INGEST_SKILLS_SOURCE") or "llm").lower())
+    # AI calls run in parallel; LLM_MIN_INTERVAL_SECONDS still spaces all calls
+    # (4 s on Gemini's free tier = 15 a minute; set it to 1 with billing on).
+    llm_workers: int = field(default_factory=lambda: _int("INGEST_LLM_WORKERS", 4))
+    # Stop starting AI calls after this many minutes; new jobs not read by then
+    # are not saved (tomorrow's run sees them again). Keeps the run inside its timeout.
+    llm_max_minutes: float = field(default_factory=lambda: _float("INGEST_LLM_MAX_MINUTES", 30))
 
 
 def load() -> Settings:

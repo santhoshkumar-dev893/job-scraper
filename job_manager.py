@@ -97,6 +97,19 @@ def expire_stale_jobs(client) -> int:
     return n
 
 
+def expire_stale_pending(client) -> int:
+    """Jobs saved hidden for the AI (job_state 'pending_ai') that it still hasn't
+    read after JOB_FRESH_DAYS are no longer fresh: expire them, never show them."""
+    resp = (client.table(TABLE)
+            .update({"job_state": "expired", "closed_at": _now().isoformat()})
+            .eq("job_state", "pending_ai")
+            .lt("scraped_at", _cutoff(JOB_FRESH_DAYS))
+            .execute())
+    n = len(resp.data or [])
+    log.info("Expired %d jobs the AI did not read within %d days", n, JOB_FRESH_DAYS)
+    return n
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     url, key = os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
@@ -109,6 +122,7 @@ def main() -> int:
         close_unseen_feed_jobs(client)
         expire_stale_jobs(client)
         expire_old_search_jobs(client)
+        expire_stale_pending(client)
     except Exception:  # noqa: BLE001 - report and fail the run
         log.exception("Job housekeeping failed")
         return 1
