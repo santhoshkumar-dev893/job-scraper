@@ -179,6 +179,10 @@ class Pipeline:
         if len(new_jobs) > room:
             s.jobs_new_skipped_cap += len(new_jobs) - room
             new_jobs = new_jobs[:room]
+        if self.enricher.llm_only and share is None:
+            # Don't start batches the budget can't pay for: keep full batches of
+            # the first jobs instead of letting parallel workers race for requests.
+            share = self.enricher.remaining_jobs()
         if share is not None and len(new_jobs) > share:
             # Newest first, so the freshest jobs get the AI's attention.
             new_jobs.sort(key=lambda j: j.posted_at.timestamp() if j.posted_at else 0, reverse=True)
