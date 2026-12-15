@@ -197,9 +197,12 @@ def render(r: Report) -> tuple[str, str]:
             f"(already known: {run.get('jobs_existing', 0)}, duplicates: {run.get('jobs_duplicates', 0)})",
             f"- Too old, skipped: {run.get('jobs_filtered_stale', 0)}",
             f"- Closed because the company removed them: {run.get('jobs_closed', 0)}",
-            f"- AI read {run.get('llm_calls', 0)} jobs ({run.get('llm_failed', 0)} failed); "
+            f"- AI requests: {run.get('llm_calls', 0)} ({run.get('llm_failed', 0)} failed; "
+            f"each reads up to 5 jobs); "
             f"{run.get('jobs_pending_ai', 0)} new jobs wait hidden for the AI, "
             f"{run.get('jobs_ai_caught_up', 0)} waiting ones were read and are now shown",
+            f"- Not saved, over today's AI limit (come back tomorrow if still listed): "
+            f"{run.get('jobs_skipped_ai_limit', 0)}",
             f"- Hidden, waiting for the AI (all days): {r.pending_ai}",
         ]
         errors = run.get("errors") or []

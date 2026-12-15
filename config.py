@@ -57,9 +57,10 @@ def api_key_for_model(model: str | None) -> str | None:
 LLM_MODEL = os.environ.get("LLM_MODEL") or "gemini/gemini-3.5-flash-lite"
 LLM_API_KEY = api_key_for_model(LLM_MODEL)
 LLM_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS") or 90)  # per LLM request
-# Minimum gap between LLM calls. Default 7s on Gemini (fits free-tier per-minute limits), 0 elsewhere.
+# Minimum gap between LLM calls. Default 4s on Gemini (Flash-Lite free tier allows
+# 15 requests a minute), 0 elsewhere. Set 1 or less with billing on.
 LLM_MIN_INTERVAL_SECONDS = float(
-    os.environ.get("LLM_MIN_INTERVAL_SECONDS") or (7 if LLM_MODEL.startswith("gemini/") else 0)
+    os.environ.get("LLM_MIN_INTERVAL_SECONDS") or (4 if LLM_MODEL.startswith("gemini/") else 0)
 )
 
 # --- Job sources ---

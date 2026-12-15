@@ -94,7 +94,7 @@ def _sources(cfg, http: HttpClient, which: str, company: str | None):
     return sources
 
 
-def _build_enricher(cfg, store: JobStore | None) -> Enricher:
+def _build_enricher(cfg, store: JobStore | None, budget: int | None = None) -> Enricher:
     names, lookup = _skills_vocabulary(store)
     llm = _build_llm(cfg)
     if cfg.skills_source == LLM_ONLY:
@@ -102,8 +102,9 @@ def _build_enricher(cfg, store: JobStore | None) -> Enricher:
             log.warning("AI is not available: new jobs are saved hidden (pending) until "
                         "`python -m ingest enrich-pending` can read them")
         # The dictionary only gives one name to the same skill; it finds nothing itself.
-        return Enricher(None, lookup, llm, cfg.llm_max_calls_per_run, skills_source=LLM_ONLY,
-                        llm_max_seconds=cfg.llm_max_minutes * 60)
+        return Enricher(None, lookup, llm, budget if budget is not None else cfg.llm_max_calls_per_run,
+                        skills_source=LLM_ONLY, llm_max_seconds=cfg.llm_max_minutes * 60,
+                        batch_size=cfg.llm_batch_size)
     from spacy_extractor import SpacySkillExtractor
     return Enricher(SpacySkillExtractor(names), lookup, llm, cfg.llm_max_calls_per_run)
 
@@ -114,8 +115,11 @@ def cmd_run(args) -> int:
     enricher = _build_enricher(cfg, store)
 
     with HttpClient(cfg.user_agent, cfg.http_timeout_s, cfg.http_max_retries, cfg.per_host_interval_s) as http:
+        sources = _sources(cfg, http, args.source, args.company)
+        search_units = sum(len(src.queries) * len(src.locations) for src in sources
+                           if getattr(src, "provider", "") == "adzuna")
         pipeline = Pipeline(
-            _sources(cfg, http, args.source, args.company), enricher, store,
+            sources, enricher, store,
             save_batch_size=cfg.save_batch_size,
             max_new_jobs=args.limit if args.limit is not None else cfg.max_new_jobs_per_run,
             dry_run=args.dry_run,
@@ -123,6 +127,7 @@ def cmd_run(args) -> int:
             fresh_days=cfg.fresh_days,
             board_max_days=cfg.board_max_days,
             workers=cfg.llm_workers if cfg.skills_source == LLM_ONLY else 1,
+            search_units=search_units,
         )
         summary = pipeline.run()
 
@@ -155,19 +160,22 @@ def cmd_enrich_pending(args) -> int:
         print("INGEST_SKILLS_SOURCE is not 'llm'; nothing to do.")
         return 0
     store = JobStore.from_settings(cfg)
-    enricher = _build_enricher(cfg, store)
+    enricher = _build_enricher(cfg, store, budget=args.max_calls if args.max_calls is not None
+                               else cfg.pending_max_calls)
     if enricher.llm is None:
         print("No AI configured; pending jobs stay hidden.")
         return 0
     since = now_utc() - timedelta(days=cfg.fresh_days)
-    rows = store.pending_jobs(args.limit, since, skip_providers=LINK_ONLY_PROVIDERS)
+    limit = min(args.limit, enricher.llm_budget * enricher.batch_size)
+    rows = store.pending_jobs(limit, since, skip_providers=LINK_ONLY_PROVIDERS)
     print(f"{len(rows)} pending job(s) to read")
     done = 0
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max(1, cfg.llm_workers)) as pool:
-        jobs = [(_raw_from_row(r), r.get("description") or "") for r in rows]
-        results = pool.map(lambda jd: enricher.enrich_markdown(*jd), jobs)
-        for (job, _), (_, extraction) in zip(jobs, results):
+    size = enricher.batch_size
+    jobs = [_raw_from_row(r) for r in rows]
+    texts = [r.get("description") or "" for r in rows]
+    for i in range(0, len(jobs), size):
+        results = enricher.enrich_batch(jobs[i:i + size], texts[i:i + size])
+        for job, (_, extraction) in zip(jobs[i:i + size], results):
             if not extraction.pending:
                 store.update_enriched(job.job_id, enriched_fields(extraction))
                 done += 1
@@ -177,6 +185,55 @@ def cmd_enrich_pending(args) -> int:
                       "llm_calls": st.llm_calls, "llm_cache_hits": st.llm_cache_hits,
                       "llm_failed": st.llm_failed, "llm_disabled_reason": st.llm_disabled_reason}, indent=2))
     # A used-up daily quota is expected on the free tier, not a failure.
+    return 0
+
+
+def _agreement(a, b) -> dict:
+    """How far a batched answer agrees with the one-job-per-request answer."""
+    sa = {x.name.lower() for x in (a.skills or [])}
+    sb = {x.name.lower() for x in (b.skills or [])}
+    pa, pb = a.profile, b.profile
+    same = lambda f: (getattr(pa, f, None) or "").lower() == (getattr(pb, f, None) or "").lower()  # noqa: E731
+    return {"skills": len(sa & sb) / len(sa | sb) if sa | sb else 1.0,
+            "function": same("function"), "seniority": same("seniority"), "domain": same("domain")}
+
+
+def cmd_check_batch(args) -> int:
+    """Quality check before trusting batches: read the same recent jobs one per
+    request and N per request (no cache) and report how often they agree.
+    Uses about jobs + jobs/N requests of the day's AI quota."""
+    from statistics import mean
+
+    from ingest.text import trim_for_ai
+    cfg = settings_mod.load()
+    llm = _build_llm(cfg)
+    if llm is None:
+        print("No AI configured.")
+        return 1
+    store = JobStore.from_settings(cfg)
+    rows = (store.client.table(cfg.jobs_table).select("job_id, description")
+            .eq("is_active", True).not_.is_("description", "null")
+            .order("scraped_at", desc=True).limit(args.jobs).execute().data or [])
+    texts = [trim_for_ai(r["description"]) for r in rows if (r.get("description") or "").strip()]
+    size = args.batch_size or cfg.llm_batch_size
+    single = [llm.extract(t, known_skills=[], missing_facts=[], want_profile=True, use_cache=False)
+              for t in texts]
+    batched = []
+    for i in range(0, len(texts), size):
+        batched += llm.extract_many([(t, []) for t in texts[i:i + size]], want_profile=True, use_cache=False)
+    pairs = [(b, s) for b, s in zip(batched, single)
+             if b is not None and s is not None and b.status in ("ok", "partial") and s.status in ("ok", "partial")]
+    scores = [_agreement(b, s) for b, s in pairs]
+    report = {"jobs": len(texts), "batch_size": size, "compared": len(scores),
+              "left_out_or_failed": len(texts) - len(scores), "requests": llm.calls}
+    if scores:
+        report.update({
+            "skills_overlap": round(mean(x["skills"] for x in scores), 3),
+            "same_function": round(mean(x["function"] for x in scores), 3),
+            "same_seniority": round(mean(x["seniority"] for x in scores), 3),
+            "same_domain": round(mean(x["domain"] for x in scores), 3),
+        })
+    print(json.dumps(report, indent=2))
     return 0
 
 
@@ -250,7 +307,15 @@ def main(argv: list[str] | None = None) -> int:
 
     pending = sub.add_parser("enrich-pending", help="Let the AI read jobs saved while it was unavailable")
     pending.add_argument("--limit", type=int, default=500, help="Most jobs to read in this run")
+    pending.add_argument("--max-calls", type=int, default=None,
+                         help="AI requests for this run (default INGEST_PENDING_MAX_CALLS, 5)")
     pending.set_defaults(func=cmd_enrich_pending)
+
+    check_batch = sub.add_parser("check-batch",
+                                 help="Compare batched AI reads with one-job-per-request reads")
+    check_batch.add_argument("--jobs", type=int, default=50)
+    check_batch.add_argument("--batch-size", type=int, default=None)
+    check_batch.set_defaults(func=cmd_check_batch)
 
     test_llm = sub.add_parser("test-llm", help="Make one LLM call and show the result or the exact error")
     test_llm.set_defaults(func=cmd_test_llm)

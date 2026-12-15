@@ -34,7 +34,8 @@ class FakeSpacy:
 
 
 class FakeLLM:
-    def __init__(self, skills=(), facts=None, status="ok", cached=False, profile=None, delay=0.0):
+    def __init__(self, skills=(), facts=None, status="ok", cached=False, profile=None, delay=0.0,
+                 leave_out=()):
         self.skills = list(skills)
         self.facts = facts
         self.status = status
@@ -43,6 +44,8 @@ class FakeLLM:
         self.delay = delay
         self.calls = 0
         self.requests = []
+        self.batches = []          # sizes of extract_many requests
+        self.leave_out = set(leave_out)   # descriptions the batch answer "forgets"
         self._lock = threading.Lock()
 
     def extract(self, description, known_skills=None, missing_facts=None, want_profile=False):
@@ -56,6 +59,19 @@ class FakeLLM:
         return SimpleNamespace(skills=self.skills, facts=self.facts, status=self.status,
                                warnings=[], model="fake-model", cached=self.cached,
                                profile=self.profile if want_profile else None)
+
+    def extract_many(self, items, want_profile=True, use_cache=True):
+        if self.delay:
+            time.sleep(self.delay)
+        with self._lock:
+            self.batches.append(len(items))
+            if not self.cached:
+                self.calls += 1
+        return [None if d in self.leave_out else
+                SimpleNamespace(skills=self.skills, facts=self.facts, status=self.status, warnings=[],
+                                model="fake-model", cached=self.cached,
+                                profile=self.profile if want_profile else None)
+                for d, _ in items]
 
 
 def skill(name, level="mandatory", evidence="x", confidence=0.9):

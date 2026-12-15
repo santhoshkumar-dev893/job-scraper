@@ -43,6 +43,7 @@ class RunSummary:
     jobs_closed: int = 0
     jobs_pending_ai: int = 0       # saved hidden: the AI has not read them yet
     jobs_ai_caught_up: int = 0     # stored pending jobs the AI read in this run (now shown)
+    jobs_skipped_ai_limit: int = 0 # new jobs not saved: over the day's AI limit (seen again tomorrow)
     llm_calls: int = 0
     llm_cache_hits: int = 0
     llm_skipped_rules_enough: int = 0
@@ -66,7 +67,7 @@ class Pipeline:
     def __init__(self, sources: Iterable[Source], enricher: Enricher, store: JobStore | None,
                  save_batch_size: int = 10, max_new_jobs: int = 500, dry_run: bool = False,
                  role_filter: Callable[[RawJob], bool] | None = None, fresh_days: int | None = 7,
-                 board_max_days: int | None = 30, workers: int = 1):
+                 board_max_days: int | None = 30, workers: int = 1, search_units: int = 0):
         self.sources = list(sources)
         self.enricher = enricher
         self.store = store
@@ -78,6 +79,10 @@ class Pipeline:
         self.board_max_days = board_max_days
         self.workers = max(1, workers)
         self._pool: ThreadPoolExecutor | None = None
+        # Search queries (Adzuna city x keyword) still to come share what is left
+        # of the AI budget after company boards (fetched first) have used theirs.
+        self.search_units = search_units
+        self._search_done = 0
         self.summary = RunSummary()
         self._run_started: datetime | None = None
         # dedup_key -> job_id for jobs stored in this run (catches cross-source repeats within a run)
@@ -120,6 +125,7 @@ class Pipeline:
     def _handle(self, result: FetchResult) -> None:
         s = self.summary
         s.units += 1
+        share = self._search_share(result)
         if result.not_found:
             s.units_not_found += 1
             s.errors.append(f"{result.provider}/{result.key}: board not found")
@@ -173,11 +179,19 @@ class Pipeline:
         if len(new_jobs) > room:
             s.jobs_new_skipped_cap += len(new_jobs) - room
             new_jobs = new_jobs[:room]
+        if share is not None and len(new_jobs) > share:
+            # Newest first, so the freshest jobs get the AI's attention.
+            new_jobs.sort(key=lambda j: j.posted_at.timestamp() if j.posted_at else 0, reverse=True)
+            s.jobs_skipped_ai_limit += len(new_jobs) - share
+            new_jobs = new_jobs[:share]
 
         buffer: list[dict] = []
         for job, (description, extraction) in zip(new_jobs, self._enrich_all(new_jobs)):
             if not description:
                 log.warning("Skipping %s: empty description", job.job_id)
+                continue
+            if extraction.over_limit:
+                s.jobs_skipped_ai_limit += 1
                 continue
             if extraction.pending:
                 s.jobs_pending_ai += 1
@@ -190,8 +204,25 @@ class Pipeline:
         if result.complete and result.ok:
             self._close_missing(result)
 
+    def _search_share(self, result: FetchResult) -> int | None:
+        """How many new jobs this search query may send to the AI: an even share
+        of what is left, so one city doesn't use the whole day's limit."""
+        if (result.provider not in SEARCH_PROVIDERS or not self.search_units
+                or not self.enricher.llm_only):
+            return None
+        left_units = max(1, self.search_units - self._search_done)
+        self._search_done += 1
+        remaining = self.enricher.remaining_jobs()
+        return None if remaining is None else remaining // left_units
+
     def _enrich_all(self, jobs: list[RawJob]):
-        """Enrich jobs, in parallel when workers > 1. Results come back in order."""
+        """Enrich jobs, in parallel when workers > 1, several per AI request in
+        Gemini-only mode. Results come back in order."""
+        size = self.enricher.batch_size if self.enricher.llm_only else 1
+        if size > 1 and len(jobs) > 1:
+            chunks = [jobs[i:i + size] for i in range(0, len(jobs), size)]
+            mapper = self._pool.map if self._pool is not None and len(chunks) > 1 else map
+            return (pair for batch in mapper(self.enricher.enrich_batch, chunks) for pair in batch)
         if self._pool is None or len(jobs) < 2:
             return (self.enricher.enrich(j) for j in jobs)
         return self._pool.map(self.enricher.enrich, jobs)

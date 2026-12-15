@@ -34,7 +34,7 @@ concurrency:
 jobs:
   ingest:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
@@ -57,9 +57,10 @@ jobs:
           INGEST_LLM_ENABLED: ${{ vars.INGEST_LLM_ENABLED }}
           INGEST_LLM_MAX_CALLS_PER_RUN: ${{ vars.INGEST_LLM_MAX_CALLS_PER_RUN }}
           # Gemini reads every job (INGEST_SKILLS_SOURCE=llm). LLM_MIN_INTERVAL_SECONDS spaces
-          # all calls: empty = 7 s (free tier); set the repo variable to 1 with billing on.
+          # all calls: empty = 4 s (15 a minute, free tier); set the repo variable to 1 with billing on.
           INGEST_SKILLS_SOURCE: ${{ vars.INGEST_SKILLS_SOURCE }}
           INGEST_LLM_WORKERS: ${{ vars.INGEST_LLM_WORKERS }}
+          INGEST_LLM_BATCH_SIZE: ${{ vars.INGEST_LLM_BATCH_SIZE }}
           INGEST_LLM_MAX_MINUTES: ${{ vars.INGEST_LLM_MAX_MINUTES }}
           LLM_MIN_INTERVAL_SECONDS: ${{ vars.LLM_MIN_INTERVAL_SECONDS }}
           ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}

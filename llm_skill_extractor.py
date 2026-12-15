@@ -29,12 +29,13 @@ from pydantic import ValidationError
 
 import config
 from extraction_cache import ExtractionCache, MemoryCache, cache_key
-from skill_schema import ExtractedFacts, ExtractedSkill, JobExtraction, JobProfile, Qualification
+from skill_schema import (BatchExtraction, ExtractedFacts, ExtractedSkill, JobExtraction, JobProfile,
+                          Qualification)
 
 log = logging.getLogger(__name__)
 
 # Bump when SYSTEM_INSTRUCTION or the schema changes, so cached results are not reused.
-PROMPT_VERSION = "2026-12-15.1"
+PROMPT_VERSION = "2026-12-15.2"
 
 # ---- Limits ----
 MAX_DESCRIPTION_CHARS = 12_000
@@ -48,6 +49,8 @@ MAX_QUALIFICATIONS = 10
 MIN_CONFIDENCE = 0.5
 MAX_ATTEMPTS = 3
 MAX_OUTPUT_TOKENS = config.MAX_OUTPUT_TOKENS
+# A batch answers several jobs at once, so it may write more.
+MAX_BATCH_OUTPUT_TOKENS = 16_384
 # LiteLLM's timeout is in seconds. (It was previously set to 500_000, about 5.8 days.)
 REQUEST_TIMEOUT_S = config.LLM_TIMEOUT_SECONDS
 
@@ -85,7 +88,8 @@ Rules you must follow:
    - seniority: entry (freshers, 0-1 years), junior, mid, senior, lead, manager, executive, or unspecified.
    - shift: day, night, rotational, flexible, or unspecified.
    - qualifications: degrees, diplomas, licences or certifications the posting asks for, each with required true or false and evidence copied exactly from JOB_DESCRIPTION.
-10. Return only JSON that matches the schema."""
+10. Return only JSON that matches the schema.
+11. A request may hold several jobs, each in its own JOB_<n> block with its own JOB_DESCRIPTION and MISSING_FACTS. Then return {"jobs": [...]} with exactly one entry per job, each with "job": <n>. Evidence for a job must come from that job's own JOB_DESCRIPTION only."""
 
 # Heuristic only: used for logging and review, never as a security boundary.
 INJECTION_HINTS = re.compile(
@@ -187,10 +191,10 @@ FATAL_HINTS = re.compile(
 DAILY_QUOTA_HINTS = re.compile(r"per ?day|perday|daily (limit|quota)", re.IGNORECASE)
 
 
-def _response_format() -> dict[str, Any]:
+def _response_format(model_cls=JobExtraction) -> dict[str, Any]:
     return {
         "type": "json_schema",
-        "json_schema": {"name": "job_extraction", "schema": JobExtraction.model_json_schema()},
+        "json_schema": {"name": model_cls.__name__.lower(), "schema": model_cls.model_json_schema()},
     }
 
 
@@ -288,6 +292,79 @@ class LLMSkillExtractor:
             self.cache.put(key, result.to_cache(), self.model, PROMPT_VERSION)
         return result
 
+    def extract_many(self, items: list[tuple[str, list[str]]], want_profile: bool = True,
+                     use_cache: bool = True) -> list[ExtractionResult | None]:
+        """Several jobs in ONE request (free tiers count requests, not jobs).
+
+        items: (description, missing_facts) per job. Returns one result per item,
+        in order. Cached jobs are not sent again. An item the model left out or
+        answered badly comes back as None, so the caller can retry it alone.
+        """
+        out: list[ExtractionResult | None] = [None] * len(items)
+        if self.fatal_error:
+            return [ExtractionResult(status="failed", warnings=[f"llm disabled: {self.fatal_error}"],
+                                     model=self.model) for _ in items]
+        todo: list[tuple[int, str, list[str], str]] = []  # (index, text, missing, cache key)
+        for i, (description, missing_facts) in enumerate(items):
+            if not isinstance(description, str) or not description.strip():
+                out[i] = ExtractionResult(status="skipped", warnings=["empty description"])
+                continue
+            missing = sorted(set(missing_facts or []))
+            key = cache_key(description, [f"__facts:{m}" for m in missing]
+                            + (["__profile"] if want_profile else []), self.model, PROMPT_VERSION)
+            if use_cache:
+                hit = self.cache.get(key)
+                if hit is not None:
+                    with self._count_lock:
+                        self.cache_hits += 1
+                    out[i] = ExtractionResult.from_cache(hit)
+                    continue
+            todo.append((i, _clean_text(description, MAX_DESCRIPTION_CHARS), missing, key))
+        if not todo:
+            return out
+        if len(todo) == 1:
+            i, _, missing, _ = todo[0]
+            out[i] = self.extract(items[i][0], missing_facts=missing, use_cache=use_cache,
+                                  want_profile=want_profile)
+            return out
+
+        nonce = secrets.token_hex(8)
+        blocks = []
+        for n, (_, text, missing, _) in enumerate(todo, start=1):
+            blocks.append(_wrap(f"JOB_{n}", "\n".join([
+                _wrap("JOB_DESCRIPTION", text, nonce),
+                _wrap("MISSING_FACTS", ", ".join(missing) or "none", nonce),
+            ]), nonce))
+        prompt = "\n\n".join(blocks + [
+            f"PROFILE: {'yes' if want_profile else 'no'}",
+            f"There are {len(todo)} jobs. Return {{\"jobs\": [...]}} with one entry per job, numbered 1 to "
+            f"{len(todo)}, following the system rules.",
+        ])
+        warnings: list[str] = []
+        parsed = self._call_model(prompt, warnings, BatchExtraction,
+                                  max_tokens=min(MAX_BATCH_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS * len(todo)))
+        if parsed is None:
+            failed = ExtractionResult(status="failed", warnings=warnings, model=self.model)
+            for i, *_ in todo:
+                out[i] = failed
+            return out
+
+        answers = {a.job: a for a in parsed.jobs}
+        for n, (i, text, missing, key) in enumerate(todo, start=1):
+            a = answers.get(n)
+            if a is None:
+                continue  # left out: caller may retry alone
+            w: list[str] = []
+            result = self._validate_grounding(a, text, w)
+            result.facts = self._validate_facts(a.facts, text, set(missing), w) if missing else None
+            result.profile = self._validate_profile(a.profile, text, w) if want_profile else None
+            result.model = self.model
+            result.warnings = w
+            if use_cache and result.status in ("ok", "partial"):
+                self.cache.put(key, result.to_cache(), self.model, PROMPT_VERSION)
+            out[i] = result
+        return out
+
     # ---- Internals ----
     def _pace(self) -> None:
         with self._pace_lock:
@@ -297,8 +374,9 @@ class LLMSkillExtractor:
                     self._sleep(wait)
             self._last_call_at = time.monotonic()
 
-    def _call_model(self, prompt: str, warnings: list[str]) -> JobExtraction | None:
-        schema = json.dumps(JobExtraction.model_json_schema())
+    def _call_model(self, prompt: str, warnings: list[str], model_cls=JobExtraction,
+                    max_tokens: int = MAX_OUTPUT_TOKENS):
+        schema = json.dumps(model_cls.model_json_schema())
         messages = [
             {"role": "system", "content": f"{SYSTEM_INSTRUCTION}\n\nJSON schema:\n{schema}"},
             {"role": "user", "content": prompt},
@@ -320,8 +398,8 @@ class LLMSkillExtractor:
                     messages=messages,
                     api_key=self.api_key,
                     temperature=0,
-                    max_tokens=MAX_OUTPUT_TOKENS,
-                    response_format=_response_format() if self._use_json_schema else {"type": "json_object"},
+                    max_tokens=max_tokens,
+                    response_format=_response_format(model_cls) if self._use_json_schema else {"type": "json_object"},
                     timeout=REQUEST_TIMEOUT_S,
                 )
             except RETRYABLE_ERRORS as e:
@@ -362,7 +440,7 @@ class LLMSkillExtractor:
                 return None
 
             try:
-                return JobExtraction.model_validate_json(content)
+                return model_cls.model_validate_json(content)
             except ValidationError as e:
                 warnings.append(f"schema validation failed ({e.error_count()} errors)")
                 log.warning("LLM output failed validation: %s", e)

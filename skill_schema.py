@@ -55,3 +55,13 @@ class JobExtraction(SkillExtraction):
     """Full extraction: skills, every fact, and the job profile (Gemini-only mode)."""
 
     profile: Optional[JobProfile] = None
+
+
+class BatchItem(JobExtraction):
+    job: int = Field(description="The number of the JOB block this answer is for")
+
+
+class BatchExtraction(BaseModel):
+    """Answer for several jobs sent in one request (one entry per job)."""
+
+    jobs: list[BatchItem]

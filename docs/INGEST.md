@@ -37,22 +37,45 @@ A hand check of 50 jobs found the AI 96% correct on skills against 68% for the
 dictionary, so the dictionary no longer finds skills.
 
 1. **Structured source fields and rules** still give salary, experience, notice and work mode when the posting states them plainly ("₹25-35 LPA", "5+ yrs").
-2. **One AI call per job** returns: skills with must-have or nice-to-have level, the facts rules left open, and the **job profile**: function (e.g. Accounting, Field sales, Nursing), domain (the employer's industry), seniority (entry … executive), shift, and qualifications (degree or licence, required or preferred). Every skill and qualification must quote a line that really appears in the posting.
+2. **The AI reads every job** and returns: skills with must-have or nice-to-have level, the facts rules left open, and the **job profile**: function (e.g. Accounting, Field sales, Nursing), domain (the employer's industry), seniority (entry … executive), shift, and qualifications (degree or licence, required or preferred). Every skill and qualification must quote a line that really appears in the posting.
 3. The `skills` table is used only as a **name list**, so "ReactJS" and "React.js" are stored as one skill.
 
-**A job the AI has not read yet is hidden.** When the run's AI budget
-(`INGEST_LLM_MAX_CALLS_PER_RUN`, default 1,500), its time limit
-(`INGEST_LLM_MAX_MINUTES`, default 20) or the provider's daily quota runs out,
-new jobs are saved with `is_active = false` and `job_state = 'pending_ai'`, so
-the app neither shows nor scores them. They are read later by:
+### Fitting the free tier: quality over quantity
 
-- `python -m ingest enrich-pending`, run hourly by `enrich_pending.yml` (jobs whose text we store), and
-- the next daily run, when a company board lists the job again (also covers Workday, whose text we don't store).
+Gemini 3.x Flash-Lite's free tier allows about **15 requests a minute and 500
+a day** (the per-day limit is the real wall). So:
 
-Pending jobs the AI hasn't read within `JOB_FRESH_DAYS` are expired by `job_manager.py`.
-AI calls run on `INGEST_LLM_WORKERS` threads (default 4); `LLM_MIN_INTERVAL_SECONDS`
-spaces all calls (7 s on Gemini's free tier, about 8 a minute; set the repo
-variable to `1` with billing on for about 60 a minute).
+- **5 jobs per request** (`INGEST_LLM_BATCH_SIZE`). Each job sits in its own
+  `JOB_<n>` block; evidence is checked against that job's own text, and a job
+  the answer leaves out is asked about alone.
+- **Trimmed text.** Before the AI reads a posting, `ingest.text.trim_for_ai`
+  drops benefits, culture, equal-opportunity, privacy and how-to-apply
+  sections and keeps only the first ~400 characters of "About us" (they name
+  the industry). Lines are kept word for word; the full posting is still saved.
+- **A daily cap.** The daily run uses at most `INGEST_LLM_MAX_CALLS_PER_RUN`
+  requests (default 330, so up to ~1,650 jobs) and stops starting new ones after
+  `INGEST_LLM_MAX_MINUTES` (default 30). The hourly catch-up uses at most
+  `INGEST_PENDING_MAX_CALLS` (default 5) an hour. Together: under 450 a day.
+- **Boards first, cities share the rest.** Company boards are read first. Each
+  Adzuna city then gets an even share of what is left (newest jobs first), and
+  a city that uses less leaves more for the next.
+- **Over the limit = not saved.** New jobs the AI can't read today (budget, time
+  limit, quota) are not saved; if they are still listed tomorrow they are read
+  then. The run counts them in `ingest_runs.jobs_skipped_ai_limit`.
+- **A failed call = saved hidden.** If a request fails (timeout, bad answer),
+  its jobs are saved with `is_active = false` and `job_state = 'pending_ai'`,
+  so the app neither shows nor scores them, and are read by
+  `python -m ingest enrich-pending` (hourly, `enrich_pending.yml`) or by the
+  next daily run when a board lists the job again (also covers Workday, whose
+  text we don't store). Pending jobs not read within `JOB_FRESH_DAYS` expire.
+- **Prompt caching.** The system prompt and schema come first and never change,
+  so Gemini's automatic (implicit) caching can reuse them. That lowers the
+  token cost on a paid key; it does not lower the request count.
+
+Requests run on `INGEST_LLM_WORKERS` threads (default 4); `LLM_MIN_INTERVAL_SECONDS`
+spaces all of them (4 s on Gemini's free tier = 15 a minute; set the repo
+variable to `1` with billing on). With billing on, raise
+`INGEST_LLM_MAX_CALLS_PER_RUN` to read every job.
 
 `INGEST_SKILLS_SOURCE=rules` keeps the old mode below: rules, then the spaCy
 dictionary, then one AI call only for gaps (no skills, more than 30% without a
@@ -92,7 +115,7 @@ Set `LLM_MODEL` (repository variable, or `.env` locally) and the matching key. T
 | Anthropic (Claude) | `anthropic/claude-haiku-5-5` | `ANTHROPIC_API_KEY` |
 | Google Gemini | `gemini/gemini-3.5-flash-lite` | `GEMINI_API_KEY` |
 
-The default is `gemini/gemini-3.5-flash-lite` on Google's free tier, for development. On Gemini the extractor uses JSON mode with thinking turned off, waits 7 seconds between calls (`LLM_MIN_INTERVAL_SECONDS`) to stay under the per-minute limit, and stops calling for the rest of the run when the daily quota is used up. `INGEST_LLM_MAX_CALLS_PER_RUN` defaults to 1,500. Free-tier requests may be used by Google to improve its models: job posts are public, but never send users' resumes or personal data to a free tier. Switch to a paid model for production.
+The default is `gemini/gemini-3.5-flash-lite` on Google's free tier, for development. On Gemini the extractor uses JSON mode with thinking turned off, waits 4 seconds between calls (`LLM_MIN_INTERVAL_SECONDS`) to stay under the per-minute limit, and stops calling for the rest of the run when the daily quota is used up. `INGEST_LLM_MAX_CALLS_PER_RUN` (requests, 5 jobs each) defaults to 330. Free-tier requests may be used by Google to improve its models: job posts are public, but never send users' resumes or personal data to a free tier. Switch to a paid model for production.
 
 Use a small, fast model: the task is extraction, not writing. See `.env.example`. Check that the key works with `python -m ingest test-llm`.
 
@@ -103,7 +126,7 @@ python -m ingest run                         # full run
 python -m ingest run --dry-run               # no database, print what would be saved
 python -m ingest run --source ats --company Sprinto --limit 5
 python -m ingest check-companies             # verify every board slug
-python -m ingest enrich-pending --limit 500   # AI reads jobs saved while it was unavailable
+python -m ingest enrich-pending --limit 500   # AI reads jobs saved hidden after a failed call (5 requests by default)
 python -m ingest test-llm                     # one LLM call; prints the exact error if it fails
 pytest                                       # unit tests (no network, no database)
 ```

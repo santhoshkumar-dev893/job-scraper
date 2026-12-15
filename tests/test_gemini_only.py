@@ -19,10 +19,10 @@ PROFILE = JobProfile(function="Accounting", domain="Banking", seniority="mid", s
                      qualifications=[Qualification(name="B.Com", required=True, evidence="B.Com required")])
 
 
-def make(llm, budget=10, lookup=None, seconds=None, clock=None):
+def make(llm, budget=10, lookup=None, seconds=None, clock=None, batch=1):
     kw = {"clock": clock} if clock else {}
     return Enricher(None, lookup or {"reactjs": ("React", "frontend")}, llm, budget,
-                    skills_source=LLM_ONLY, llm_max_seconds=seconds, **kw)
+                    skills_source=LLM_ONLY, llm_max_seconds=seconds, batch_size=batch, **kw)
 
 
 def test_ai_reads_every_job_and_dictionary_only_renames():
@@ -54,15 +54,17 @@ def test_shown_job_row_has_profile_columns():
     assert row["qualifications"][0]["required"] is True
 
 
-def test_budget_and_failures_leave_jobs_pending():
+def test_over_budget_is_over_limit_but_errors_stay_pending():
     llm = FakeLLM(skills=[skill("Tally")])
     e = make(llm, budget=1)
     results = [e.enrich(raw_job(i))[1] for i in range(3)]
     assert [r.pending for r in results] == [False, True, True]
+    assert [r.over_limit for r in results] == [False, True, True]
     assert e.stats.llm_skipped_budget == 2
 
-    failing = make(FakeLLM(status="failed"))
-    assert failing.enrich(raw_job())[1].pending
+    # A failed call is not a daily limit: the job is saved hidden for the hourly catch-up.
+    failed = make(FakeLLM(status="failed")).enrich(raw_job())[1]
+    assert failed.pending and not failed.over_limit
 
 
 def test_time_limit_leaves_jobs_pending():
@@ -70,7 +72,8 @@ def test_time_limit_leaves_jobs_pending():
     e = make(FakeLLM(skills=[skill("Tally")]), seconds=60, clock=lambda: now[0])
     assert not e.enrich(raw_job(1))[1].pending
     now[0] = 61
-    assert e.enrich(raw_job(2))[1].pending
+    late = e.enrich(raw_job(2))[1]
+    assert late.pending and late.over_limit
 
 
 def test_parallel_workers_keep_order_and_budget():
@@ -80,10 +83,11 @@ def test_parallel_workers_keep_order_and_budget():
     jobs = [raw_job(i) for i in range(12)]
     p = Pipeline([_Src(jobs)], e, store, save_batch_size=4, workers=4)
     s = p.run()
-    assert s.jobs_new_saved == 12 and llm.calls == 5
-    assert s.jobs_pending_ai == 7 and s.llm_calls == 5
-    shown = [r for r in store.rows.values() if r["is_active"]]
-    assert len(shown) == 5
+    # Jobs over the day's AI limit are not saved at all (seen again tomorrow).
+    assert s.jobs_new_saved == 5 and llm.calls == 5 and s.llm_calls == 5
+    assert s.jobs_skipped_ai_limit == 7 and s.jobs_pending_ai == 0
+    assert all(r["is_active"] for r in store.rows.values())
+    assert sorted(store.rows) == sorted({r["job_id"] for r in store.rows.values()})
 
 
 def test_pending_jobs_listed_again_are_read_and_shown():
@@ -96,12 +100,73 @@ def test_pending_jobs_listed_again_are_read_and_shown():
     assert store.rows["greenhouse:1"]["is_active"] is True and store.rows["greenhouse:1"]["job_state"] is None
 
 
+def test_failed_ai_call_saves_job_hidden():
+    store = FakeStore()
+    s = Pipeline([_Src([raw_job(1)])], make(FakeLLM(status="failed")), store).run()
+    assert s.jobs_new_saved == 1 and s.jobs_pending_ai == 1
+    assert store.rows["greenhouse:1"]["job_state"] == PENDING_AI
+
+
+# ---- several jobs per AI request ----
+def test_five_jobs_per_request_and_budget_counts_requests():
+    llm = FakeLLM(skills=[skill("Tally")], profile=PROFILE)
+    store = FakeStore()
+    jobs = [raw_job(i) for i in range(12)]
+    s = Pipeline([_Src(jobs)], make(llm, budget=2, batch=5), store, workers=3).run()
+    assert sorted(llm.batches) == [5, 5]          # 2 requests read 10 jobs
+    assert s.llm_calls == 2 and s.jobs_new_saved == 10 and s.jobs_skipped_ai_limit == 2
+    assert all(r["is_active"] and r["job_function"] == "Accounting" for r in store.rows.values())
+
+
+def test_job_left_out_of_batch_answer_is_read_alone():
+    jobs = [raw_job(i, description_html=f"<p>Accountant job {i}. Tally needed.</p>") for i in range(3)]
+    llm = FakeLLM(skills=[skill("Tally")], leave_out={"Accountant job 1. Tally needed."})
+    e = make(llm, budget=5, batch=5)
+    out = e.enrich_batch(jobs)
+    assert [ex.pending for _, ex in out] == [False, False, False]
+    assert llm.batches == [3] and len(llm.requests) == 1 and e.stats.llm_calls == 2
+
+
+def test_batch_sends_trimmed_text_but_saves_full_posting():
+    html = ("<h2>Requirements</h2><p>Tally and GST filing.</p>"
+            "<h2>Benefits</h2><p>Free lunch and gym.</p>")
+    seen = []
+
+    class _LLM(FakeLLM):
+        def extract_many(self, items, want_profile=True, use_cache=True):
+            seen.extend(d for d, _ in items)
+            return super().extract_many(items, want_profile, use_cache)
+
+    jobs = [raw_job(i, description_html=html) for i in range(2)]
+    out = make(_LLM(skills=[skill("Tally")]), batch=5).enrich_batch(jobs)
+    assert all("Free lunch" not in d and "Tally" in d for d in seen)
+    assert "Free lunch" in out[0][0]
+
+
+def test_search_queries_share_what_is_left_of_the_budget():
+    llm = FakeLLM(skills=[skill("Tally")])
+    store = FakeStore()
+    city1 = [raw_job(f"c{i}", provider="adzuna") for i in range(9)]
+    city2 = [raw_job(f"d{i}", provider="adzuna") for i in range(9)]
+    src = _Src(city1, provider="adzuna", key="all @ Chennai", more=[city2])
+    s = Pipeline([src], make(llm, budget=2, batch=5), store, search_units=2).run()
+    # 2 requests x 5 jobs = 10 jobs, split evenly: 5 per city.
+    assert sum(1 for k in store.rows if k.startswith("adzuna:c")) == 5
+    assert sum(1 for k in store.rows if k.startswith("adzuna:d")) == 5
+    assert s.jobs_skipped_ai_limit == 8
+
+
 class _Src:
-    def __init__(self, jobs):
+    def __init__(self, jobs, provider="greenhouse", key="acme", more=()):
         self.jobs = jobs
+        self.provider = provider
+        self.key = key
+        self.more = list(more)
 
     def fetch(self):
-        yield FetchResult(provider="greenhouse", key="acme", jobs=self.jobs, complete=False)
+        yield FetchResult(provider=self.provider, key=self.key, jobs=self.jobs, complete=False)
+        for i, jobs in enumerate(self.more):
+            yield FetchResult(provider=self.provider, key=f"{self.key}-{i}", jobs=jobs, complete=False)
 
 
 # ---- extractor ----
@@ -121,6 +186,43 @@ def test_extractor_returns_profile_and_drops_ungrounded_qualifications():
     # Cached results keep the profile.
     again = ex.extract(DESC, want_profile=True)
     assert again.cached and again.profile.domain == "SaaS"
+
+
+def test_extract_many_sends_one_request_and_checks_each_job_on_its_own_text():
+    other = "## Requirements\n- Tally ERP and GST returns.\n- B.Com required."
+    payload = {"jobs": [
+        {"job": 1, "skills": [{"name": "Python", "level": "mandatory", "evidence": "Strong Python skills.",
+                               "confidence": 0.9}]},
+        # Evidence from job 1's text does not count for job 2.
+        {"job": 2, "skills": [{"name": "Tally", "level": "mandatory", "evidence": "Tally ERP and GST returns.",
+                               "confidence": 0.9},
+                              {"name": "Kafka", "level": "preferred", "evidence": "Kafka is a plus.",
+                               "confidence": 0.9}],
+         "profile": {"function": "Accounting", "domain": None, "seniority": "unspecified",
+                     "shift": "unspecified",
+                     "qualifications": [{"name": "B.Com", "required": True, "evidence": "B.Com required."}]}},
+    ]}
+    fn = Completion(payload)
+    ex = LLMSkillExtractor(model="gemini/test", api_key="k", completion_fn=fn, cache=MemoryCache(),
+                           sleep=lambda s: None)
+    one, two = ex.extract_many([(DESC, []), (other, [])])
+    assert len(fn.calls) == 1 and ex.calls == 1
+    prompt = fn.calls[0]["messages"][1]["content"]
+    assert "JOB_1" in prompt and "JOB_2" in prompt
+    assert [s.name for s in one.skills] == ["Python"]
+    assert [s.name for s in two.skills] == ["Tally"]
+    assert two.profile.qualifications[0].name == "B.Com"
+    # Both answers are cached: asking again sends nothing.
+    again = ex.extract_many([(DESC, []), (other, [])])
+    assert len(fn.calls) == 1 and all(r.cached for r in again)
+
+
+def test_extract_many_returns_none_for_jobs_left_out():
+    fn = Completion({"jobs": [{"job": 1, "skills": []}]})
+    ex = LLMSkillExtractor(model="gemini/test", api_key="k", completion_fn=fn, cache=MemoryCache(),
+                           sleep=lambda s: None)
+    first, second = ex.extract_many([(DESC, []), ("## About\nAnother job text here.", [])])
+    assert first is not None and second is None
 
 
 def test_profile_and_skills_only_requests_are_cached_separately():
@@ -168,3 +270,23 @@ def test_job_manager_expires_pending_jobs_after_fresh_days():
     assert job_manager.expire_stale_pending(rec) == 1
     p = rec.params[0]
     assert "job_state=eq.pending_ai" in p and "scraped_at=lt." in p
+
+
+# ---- trimming before the AI reads a posting ----
+def test_trim_drops_benefits_and_legal_but_keeps_the_job():
+    from ingest.text import trim_for_ai
+    md = ("## About Acme\nAcme builds payment software for Indian banks. "
+          + "We have offices in many cities. " * 40
+          + "\n## About the role\nYou will file GST returns.\n"
+          "## Requirements\n- 3+ years with Tally\n- B.Com\n"
+          "## Benefits\n- Free lunch\n- Health insurance\n"
+          "## Equal Opportunity\nWe are an equal opportunity employer.\n"
+          "**How to apply**\nEmail us your CV.")
+    out = trim_for_ai(md)
+    assert "payment software for Indian banks." in out        # domain stays
+    assert len(out.split("## About the role")[0]) < 450          # long About us is cut
+    assert "file GST returns" in out and "3+ years with Tally" in out
+    for gone in ("Free lunch", "equal opportunity", "Email us your CV"):
+        assert gone not in out
+    # Every kept line is word for word from the posting, so quoted evidence still matches.
+    assert all(line in md for line in out.splitlines())

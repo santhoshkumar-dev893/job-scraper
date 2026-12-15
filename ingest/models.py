@@ -94,3 +94,7 @@ class Extraction:
     # True when the AI has not read this job yet (Gemini-only mode): the job is
     # saved hidden and shown once the AI has read it.
     pending: bool = False
+    # True when the AI could not read it because of a daily limit (budget, time
+    # limit, quota). Such new jobs are not saved; if still listed tomorrow they
+    # are read then ("quality over quantity").
+    over_limit: bool = False

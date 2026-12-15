@@ -1,7 +1,7 @@
 name: Read Pending Jobs (AI)
 
-# Jobs saved while the AI was unavailable (daily limit, time limit, free-tier
-# quota) are hidden until Gemini reads them. This catches up every hour.
+# Jobs saved hidden because a Gemini call failed are read here, every hour.
+# (New jobs over the day's AI limit are not saved at all: they come back tomorrow.)
 on:
   schedule:
     - cron: "15 * * * *"
@@ -43,7 +43,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           INGEST_LLM_ENABLED: ${{ vars.INGEST_LLM_ENABLED }}
-          INGEST_LLM_MAX_CALLS_PER_RUN: ${{ vars.INGEST_LLM_MAX_CALLS_PER_RUN }}
+          # 5 AI requests an hour at most (up to 120 a day), next to the daily run's 330.
+          INGEST_PENDING_MAX_CALLS: ${{ vars.INGEST_PENDING_MAX_CALLS }}
+          INGEST_LLM_BATCH_SIZE: ${{ vars.INGEST_LLM_BATCH_SIZE }}
           INGEST_SKILLS_SOURCE: ${{ vars.INGEST_SKILLS_SOURCE }}
           INGEST_LLM_WORKERS: ${{ vars.INGEST_LLM_WORKERS }}
           INGEST_LLM_MAX_MINUTES: "30"
