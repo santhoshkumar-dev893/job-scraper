@@ -17,7 +17,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 
 # Bump this when the extraction prompt or rules change in a way that should
 # invalidate cached extractions. It is part of the extraction cache key.
-EXTRACTION_VERSION = "2026-12-04.1"
+EXTRACTION_VERSION = "2026-12-15.1"
 
 
 def _int(name: str, default: int) -> int:
@@ -98,7 +98,16 @@ class Settings:
     # --- LLM ---
     # Empty counts as unset (GitHub passes "" for a missing variable).
     llm_enabled: bool = field(default_factory=lambda: (os.environ.get("INGEST_LLM_ENABLED") or "true").lower() != "false")
-    llm_max_calls_per_run: int = field(default_factory=lambda: _int("INGEST_LLM_MAX_CALLS_PER_RUN", 100))
+    llm_max_calls_per_run: int = field(default_factory=lambda: _int("INGEST_LLM_MAX_CALLS_PER_RUN", 1500))
+    # "llm": the AI reads every job and jobs stay hidden until it has (default).
+    # "rules": the old dictionary + rules mode, AI only for gaps.
+    skills_source: str = field(default_factory=lambda: (os.environ.get("INGEST_SKILLS_SOURCE") or "llm").lower())
+    # AI calls run in parallel; LLM_MIN_INTERVAL_SECONDS still spaces all calls
+    # (7 s on Gemini's free tier; set it to 1 with billing on for ~60 a minute).
+    llm_workers: int = field(default_factory=lambda: _int("INGEST_LLM_WORKERS", 4))
+    # Stop starting AI calls after this many minutes; the rest are saved pending
+    # and read by `enrich-pending` (hourly). Keeps the daily run inside its timeout.
+    llm_max_minutes: float = field(default_factory=lambda: _float("INGEST_LLM_MAX_MINUTES", 20))
 
 
 def load() -> Settings:

@@ -1,3 +1,5 @@
+import threading
+import time
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -32,20 +34,28 @@ class FakeSpacy:
 
 
 class FakeLLM:
-    def __init__(self, skills=(), facts=None, status="ok", cached=False):
+    def __init__(self, skills=(), facts=None, status="ok", cached=False, profile=None, delay=0.0):
         self.skills = list(skills)
         self.facts = facts
         self.status = status
         self.cached = cached
+        self.profile = profile
+        self.delay = delay
         self.calls = 0
         self.requests = []
+        self._lock = threading.Lock()
 
-    def extract(self, description, known_skills=None, missing_facts=None):
-        self.requests.append({"known": known_skills, "missing": missing_facts})
-        if not self.cached:
-            self.calls += 1
+    def extract(self, description, known_skills=None, missing_facts=None, want_profile=False):
+        if self.delay:
+            time.sleep(self.delay)
+        with self._lock:
+            self.requests.append({"known": known_skills, "missing": missing_facts,
+                                  "profile": want_profile, "description": description})
+            if not self.cached:
+                self.calls += 1
         return SimpleNamespace(skills=self.skills, facts=self.facts, status=self.status,
-                               warnings=[], model="fake-model", cached=self.cached)
+                               warnings=[], model="fake-model", cached=self.cached,
+                               profile=self.profile if want_profile else None)
 
 
 def skill(name, level="mandatory", evidence="x", confidence=0.9):
@@ -91,6 +101,13 @@ class FakeStore:
 
     def mark_seen(self, ids, seen_at):
         self.seen.extend(ids)
+
+    def pending_ids(self, ids):
+        return {i for i in ids if (self.rows.get(i) or {}).get("job_state") == "pending_ai"}
+
+    def update_enriched(self, job_id, fields):
+        self.updates = getattr(self, "updates", []) + [(job_id, fields)]
+        self.rows.setdefault(job_id, {}).update(fields)
 
     def close_missing(self, provider, key, run_started):
         self.closed.append((provider, key))

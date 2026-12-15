@@ -1,0 +1,53 @@
+name: Read Pending Jobs (AI)
+
+# Jobs saved while the AI was unavailable (daily limit, time limit, free-tier
+# quota) are hidden until Gemini reads them. This catches up every hour.
+on:
+  schedule:
+    - cron: "15 * * * *"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Most jobs to read"
+        required: false
+        default: "500"
+        type: string
+
+permissions:
+  contents: read
+
+# Shares the ingest's group, so it never runs at the same time as the daily ingest.
+concurrency:
+  group: job-ingest
+  cancel-in-progress: false
+
+jobs:
+  enrich:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Read pending jobs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          INGEST_LLM_ENABLED: ${{ vars.INGEST_LLM_ENABLED }}
+          INGEST_LLM_MAX_CALLS_PER_RUN: ${{ vars.INGEST_LLM_MAX_CALLS_PER_RUN }}
+          INGEST_SKILLS_SOURCE: ${{ vars.INGEST_SKILLS_SOURCE }}
+          INGEST_LLM_WORKERS: ${{ vars.INGEST_LLM_WORKERS }}
+          INGEST_LLM_MAX_MINUTES: "30"
+          LLM_MIN_INTERVAL_SECONDS: ${{ vars.LLM_MIN_INTERVAL_SECONDS }}
+          PYTHONUNBUFFERED: "1"
+          LIMIT: ${{ github.event.inputs.limit || '500' }}
+        run: python -m ingest enrich-pending --limit "$LIMIT"

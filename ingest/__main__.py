@@ -6,6 +6,7 @@ Command line entry point.
     python -m ingest run --source ats --company razorpay --limit 5
     python -m ingest check-companies          # verify every board slug in companies.json
     python -m ingest check-companies --ats workday --all   # only Workday, including switched-off ones
+    python -m ingest enrich-pending           # let the AI read jobs saved while it was unavailable
     python -m ingest test-llm                 # one LLM call, prints the exact error if it fails
 """
 from __future__ import annotations
@@ -18,14 +19,17 @@ import sys
 from pathlib import Path
 
 from ingest import settings as settings_mod
-from ingest.enrich import Enricher
+from datetime import timedelta
+
+from ingest.enrich import LLM_ONLY, Enricher
+from ingest.models import RawJob
 from ingest.http import HttpClient
 from ingest.pipeline import Pipeline, exit_code
 from ingest.roles import tech_role_filter
 from ingest.sources import load_companies
 from ingest.sources.adzuna import AdzunaSource
 from ingest.sources.ats import AtsSource
-from ingest.store import JobStore
+from ingest.store import LINK_ONLY_PROVIDERS, JobStore, enriched_fields, now_utc
 
 log = logging.getLogger("ingest")
 
@@ -90,12 +94,24 @@ def _sources(cfg, http: HttpClient, which: str, company: str | None):
     return sources
 
 
+def _build_enricher(cfg, store: JobStore | None) -> Enricher:
+    names, lookup = _skills_vocabulary(store)
+    llm = _build_llm(cfg)
+    if cfg.skills_source == LLM_ONLY:
+        if llm is None:
+            log.warning("AI is not available: new jobs are saved hidden (pending) until "
+                        "`python -m ingest enrich-pending` can read them")
+        # The dictionary only gives one name to the same skill; it finds nothing itself.
+        return Enricher(None, lookup, llm, cfg.llm_max_calls_per_run, skills_source=LLM_ONLY,
+                        llm_max_seconds=cfg.llm_max_minutes * 60)
+    from spacy_extractor import SpacySkillExtractor
+    return Enricher(SpacySkillExtractor(names), lookup, llm, cfg.llm_max_calls_per_run)
+
+
 def cmd_run(args) -> int:
     cfg = settings_mod.load()
     store = None if args.dry_run else JobStore.from_settings(cfg)
-    names, lookup = _skills_vocabulary(store)
-    from spacy_extractor import SpacySkillExtractor
-    enricher = Enricher(SpacySkillExtractor(names), lookup, _build_llm(cfg), cfg.llm_max_calls_per_run)
+    enricher = _build_enricher(cfg, store)
 
     with HttpClient(cfg.user_agent, cfg.http_timeout_s, cfg.http_max_retries, cfg.per_host_interval_s) as http:
         pipeline = Pipeline(
@@ -106,6 +122,7 @@ def cmd_run(args) -> int:
             role_filter=None if (args.all_roles or cfg.role_filter == "all") else tech_role_filter,
             fresh_days=cfg.fresh_days,
             board_max_days=cfg.board_max_days,
+            workers=cfg.llm_workers if cfg.skills_source == LLM_ONLY else 1,
         )
         summary = pipeline.run()
 
@@ -115,6 +132,52 @@ def cmd_run(args) -> int:
         log.error("Ingest run failed (exit %d): %d of %d sources failed, aborted=%s",
                   code, summary.units_failed, summary.units, summary.aborted)
     return code
+
+
+def _raw_from_row(row: dict) -> RawJob:
+    from datetime import datetime
+    posted = row.get("posted_at")
+    return RawJob(
+        provider=row["provider"], source_job_id=row.get("source_job_id") or row["job_id"].split(":", 1)[-1],
+        title=row.get("job_title") or "", company=row.get("company") or "", url=row.get("apply_url") or "",
+        location=row.get("location") or "", department=row.get("department"),
+        employment_type=row.get("employment_type"),
+        posted_at=datetime.fromisoformat(posted.replace("Z", "+00:00")) if posted else None,
+    )
+
+
+def cmd_enrich_pending(args) -> int:
+    """Read jobs saved hidden while the AI was unavailable (budget, time limit,
+    quota). Company-board jobs whose text we don't store are read by the next
+    daily run instead, when the board lists them again."""
+    cfg = settings_mod.load()
+    if cfg.skills_source != LLM_ONLY:
+        print("INGEST_SKILLS_SOURCE is not 'llm'; nothing to do.")
+        return 0
+    store = JobStore.from_settings(cfg)
+    enricher = _build_enricher(cfg, store)
+    if enricher.llm is None:
+        print("No AI configured; pending jobs stay hidden.")
+        return 0
+    since = now_utc() - timedelta(days=cfg.fresh_days)
+    rows = store.pending_jobs(args.limit, since, skip_providers=LINK_ONLY_PROVIDERS)
+    print(f"{len(rows)} pending job(s) to read")
+    done = 0
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max(1, cfg.llm_workers)) as pool:
+        jobs = [(_raw_from_row(r), r.get("description") or "") for r in rows]
+        results = pool.map(lambda jd: enricher.enrich_markdown(*jd), jobs)
+        for (job, _), (_, extraction) in zip(jobs, results):
+            if not extraction.pending:
+                store.update_enriched(job.job_id, enriched_fields(extraction))
+                done += 1
+    store.add_discovered_skills(list(enricher.discovered.values()))
+    st = enricher.stats
+    print(json.dumps({"pending_read": len(rows), "now_shown": done, "still_pending": len(rows) - done,
+                      "llm_calls": st.llm_calls, "llm_cache_hits": st.llm_cache_hits,
+                      "llm_failed": st.llm_failed, "llm_disabled_reason": st.llm_disabled_reason}, indent=2))
+    # A used-up daily quota is expected on the free tier, not a failure.
+    return 0
 
 
 def cmd_check_companies(args) -> int:
@@ -184,6 +247,10 @@ def main(argv: list[str] | None = None) -> int:
                        help="Check only boards on this ATS")
     check.add_argument("--all", action="store_true", help="Also check boards switched off in companies.json")
     check.set_defaults(func=cmd_check_companies)
+
+    pending = sub.add_parser("enrich-pending", help="Let the AI read jobs saved while it was unavailable")
+    pending.add_argument("--limit", type=int, default=500, help="Most jobs to read in this run")
+    pending.set_defaults(func=cmd_enrich_pending)
 
     test_llm = sub.add_parser("test-llm", help="Make one LLM call and show the result or the exact error")
     test_llm.set_defaults(func=cmd_test_llm)

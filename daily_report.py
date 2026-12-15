@@ -45,6 +45,7 @@ class Report:
     active: int = 0
     new_24h: int = 0
     expired_24h: int = 0
+    pending_ai: int = 0            # saved hidden, waiting for the AI to read them
     by_provider: Counter = field(default_factory=Counter)
     by_city: Counter = field(default_factory=Counter)
     by_type: Counter = field(default_factory=Counter)
@@ -97,6 +98,9 @@ def collect(client, now: datetime) -> Report:
     expired = (client.table("jobs").select("job_id", count="exact", head=True)
                .eq("job_state", "expired").gte("closed_at", day_ago.isoformat()).execute())
     r.expired_24h = expired.count or 0
+    pending = (client.table("jobs").select("job_id", count="exact", head=True)
+               .eq("job_state", "pending_ai").execute())
+    r.pending_ai = pending.count or 0
     return r
 
 
@@ -117,6 +121,10 @@ def github_runs(repo: str, token: str) -> dict[str, dict]:
             out[name] = {"status": run.get("status"), "conclusion": run.get("conclusion"),
                          "started": run.get("run_started_at"), "url": run.get("html_url")}
     return out
+
+
+# Hidden jobs waiting for the AI above this count are worth a look.
+PENDING_WARN = 200
 
 
 def find_problems(r: Report) -> list[str]:
@@ -142,6 +150,9 @@ def find_problems(r: Report) -> list[str]:
     for name, w in r.workflows.items():
         if w.get("status") == "completed" and w.get("conclusion") not in ("success", "skipped"):
             p.append(f"{name} last run: {w.get('conclusion')}.")
+    if r.pending_ai > PENDING_WARN:
+        p.append(f"{r.pending_ai} new jobs are hidden, waiting for the AI to read them "
+                 "(daily AI limit or quota). Raise the limit or turn on Gemini billing.")
     for city in CITIES:
         if r.by_city.get(city, 0) == 0:
             p.append(f"No active jobs in {city}.")
@@ -186,8 +197,10 @@ def render(r: Report) -> tuple[str, str]:
             f"(already known: {run.get('jobs_existing', 0)}, duplicates: {run.get('jobs_duplicates', 0)})",
             f"- Too old, skipped: {run.get('jobs_filtered_stale', 0)}",
             f"- Closed because the company removed them: {run.get('jobs_closed', 0)}",
-            f"- AI skill extraction: {run.get('llm_calls', 0)} calls, {run.get('llm_skipped_budget', 0)} "
-            f"jobs over the daily budget (skills from the dictionary only), {run.get('llm_failed', 0)} failed",
+            f"- AI read {run.get('llm_calls', 0)} jobs ({run.get('llm_failed', 0)} failed); "
+            f"{run.get('jobs_pending_ai', 0)} new jobs wait hidden for the AI, "
+            f"{run.get('jobs_ai_caught_up', 0)} waiting ones were read and are now shown",
+            f"- Hidden, waiting for the AI (all days): {r.pending_ai}",
         ]
         errors = run.get("errors") or []
         if errors:

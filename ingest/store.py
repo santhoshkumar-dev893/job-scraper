@@ -45,9 +45,45 @@ def shown_description(job: RawJob, description: str) -> str:
     return description
 
 
+# job_state of a job the AI has not read yet (Gemini-only mode). It is saved
+# with is_active=false, so the app (which reads only active jobs) doesn't show
+# or score it until `enrich-pending` or a later run has read it.
+PENDING_AI = "pending_ai"
+
+
+def enriched_fields(extraction: Extraction) -> dict[str, Any]:
+    """Columns that enrichment fills; also used when a pending job is read later."""
+    f = extraction.facts
+    p = extraction.profile or {}
+    out = {
+        "work_mode": f.work_mode,
+        "ctc_min_lpa": f.ctc_min_lpa,
+        "ctc_max_lpa": f.ctc_max_lpa,
+        "exp_min_years": f.exp_min_years,
+        "exp_max_years": f.exp_max_years,
+        "notice_period_days": f.notice_period_days,
+        # `skills` keeps the old shape (list of names) for existing readers.
+        "skills": [s.name for s in extraction.skills],
+        "skills_detail": [s.to_dict() for s in extraction.skills],
+        "job_function": p.get("function"),
+        "job_domain": p.get("domain"),
+        "seniority": p.get("seniority") if p.get("seniority") not in (None, "unspecified") else None,
+        "shift": p.get("shift") if p.get("shift") not in (None, "unspecified") else None,
+        "qualifications": p.get("qualifications") or [],
+        "extraction_status": extraction.status,
+        "extraction_model": extraction.model,
+        "extraction_version": EXTRACTION_VERSION,
+    }
+    if extraction.pending:
+        out.update({"is_active": False, "job_state": PENDING_AI})
+    else:
+        out.update({"is_active": True, "job_state": None})
+    return out
+
+
 def to_row(job: RawJob, description: str, extraction: Extraction, seen_at: datetime) -> dict[str, Any]:
     f = extraction.facts
-    return {
+    row = {
         "job_id": job.job_id,
         "provider": job.provider,
         "source_job_id": job.source_job_id,
@@ -57,28 +93,17 @@ def to_row(job: RawJob, description: str, extraction: Extraction, seen_at: datet
         "location": job.location,
         "city": f.city,
         "cities": f.cities,
-        "work_mode": f.work_mode,
         "description": shown_description(job, description),
         "apply_url": job.url,
         "posted_at": job.posted_at.isoformat() if job.posted_at else None,
         "department": job.department,
         "employment_type": job.employment_type,
-        "ctc_min_lpa": f.ctc_min_lpa,
-        "ctc_max_lpa": f.ctc_max_lpa,
-        "exp_min_years": f.exp_min_years,
-        "exp_max_years": f.exp_max_years,
-        "notice_period_days": f.notice_period_days,
-        # `skills` keeps the old shape (list of names) for existing readers.
-        "skills": [s.name for s in extraction.skills],
-        "skills_detail": [s.to_dict() for s in extraction.skills],
-        "extraction_status": extraction.status,
-        "extraction_model": extraction.model,
-        "extraction_version": EXTRACTION_VERSION,
         "content_hash": content_hash(description),
         "dedup_key": dedup_key(job.company, job.title, f.city),
-        "is_active": True,
         "last_seen_at": seen_at.isoformat(),
     }
+    row.update(enriched_fields(extraction))
+    return row
 
 
 class JobStore:
@@ -137,6 +162,32 @@ class JobStore:
                   .upsert(rows, on_conflict="job_id").execute())
         log.info("Saved %d jobs", len(rows))
 
+    def pending_ids(self, job_ids: list[str]) -> set[str]:
+        """Which of these stored jobs are still waiting for the AI."""
+        found: set[str] = set()
+        for chunk in _chunks(sorted(set(job_ids))):
+            resp = self._run("pending_ids", lambda c=chunk: self.client.table(self.table)
+                             .select("job_id").in_("job_id", c).eq("job_state", PENDING_AI).execute())
+            found.update(row["job_id"] for row in resp.data or [])
+        return found
+
+    def pending_jobs(self, limit: int, since: datetime, skip_providers: Iterable[str] = ()) -> list[dict[str, Any]]:
+        """Pending jobs first stored after `since`, newest first, with what enrichment needs."""
+        q = (self.client.table(self.table)
+             .select("job_id, provider, source_job_id, company, job_title, location, description, "
+                     "apply_url, posted_at, department, employment_type")
+             .eq("job_state", PENDING_AI).gte("scraped_at", since.isoformat()))
+        skip = sorted(set(skip_providers))
+        if skip:
+            q = q.not_.in_("provider", skip)
+        resp = self._run("pending_jobs", lambda: q.order("scraped_at", desc=True).limit(limit).execute())
+        return list(resp.data or [])
+
+    def update_enriched(self, job_id: str, fields: dict[str, Any]) -> None:
+        """Write the AI's results to a stored pending job (and show it, if read)."""
+        self._run(f"update {job_id}", lambda: self.client.table(self.table)
+                  .update(fields).eq("job_id", job_id).eq("job_state", PENDING_AI).execute())
+
     def mark_seen(self, job_ids: list[str], seen_at: datetime) -> None:
         """Record that these jobs are still listed. Reopens jobs that had been closed
         (missing from a feed for a while), but never ones expired for age."""
@@ -144,8 +195,9 @@ class JobStore:
             self._run("mark_seen", lambda c=chunk: self.client.table(self.table)
                       .update({"last_seen_at": seen_at.isoformat(), "is_active": True, "closed_at": None})
                       .in_("job_id", c)
-                      # job_state is NULL on most open rows; neq alone would skip them.
-                      .or_("job_state.is.null,job_state.neq.expired")
+                      # job_state is NULL on most open rows; NOT IN alone would skip them.
+                      # Pending jobs stay hidden until the AI has read them.
+                      .or_(f"job_state.is.null,job_state.not.in.(expired,{PENDING_AI})")
                       .execute())
 
     def close_missing(self, provider: str, company_key: str, run_started: datetime) -> int:
@@ -156,7 +208,8 @@ class JobStore:
         resp = self._run("close_missing", lambda: self.client.table(self.table)
                          .update({"is_active": False, "job_state": "closed", "closed_at": now_utc().isoformat()})
                          .eq("provider", provider).eq("company_key", company_key)
-                         .eq("is_active", True).lt("last_seen_at", run_started.isoformat())
+                         .or_(f"is_active.eq.true,job_state.eq.{PENDING_AI}")
+                         .lt("last_seen_at", run_started.isoformat())
                          .execute())
         closed = len(resp.data or [])
         if closed:

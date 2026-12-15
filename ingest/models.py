@@ -85,6 +85,12 @@ class Extraction:
 
     skills: list[SkillDetail] = field(default_factory=list)
     facts: JobFacts = field(default_factory=JobFacts)
-    status: str = "rules_only"   # rules_only | llm_ok | llm_partial | llm_failed | llm_skipped | cached
+    # rules_only | llm_ok | llm_partial | llm_failed | llm_skipped | cached | llm_pending
+    status: str = "rules_only"
     model: str | None = None
     warnings: list[str] = field(default_factory=list)
+    # Job profile from the AI: function, domain, seniority, shift, qualifications.
+    profile: dict[str, Any] | None = None
+    # True when the AI has not read this job yet (Gemini-only mode): the job is
+    # saved hidden and shown once the AI has read it.
+    pending: bool = False

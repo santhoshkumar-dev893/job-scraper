@@ -33,3 +33,25 @@ class ExtractedFacts(BaseModel):
 class SkillExtraction(BaseModel):
     skills: list[ExtractedSkill]
     facts: Optional[ExtractedFacts] = None
+
+
+class Qualification(BaseModel):
+    name: str = Field(description="Degree, diploma, licence or certification, e.g. 'B.Com', 'GNM nursing', 'CA'")
+    required: bool = Field(description="true when the posting says it is required, false when preferred")
+    evidence: str = Field(description="Sentence copied exactly from the posting")
+
+
+class JobProfile(BaseModel):
+    """What kind of job this is. Used to compare a whole resume with the job."""
+
+    function: Optional[str] = Field(default=None, description="Job function, e.g. 'Accounting', 'Sales', 'Nursing', 'Software engineering', 'Teaching', 'Civil engineering'")
+    domain: Optional[str] = Field(default=None, description="Industry of the employer or work, e.g. 'Banking', 'Hospital', 'SaaS', 'Construction', 'Retail'")
+    seniority: Literal["entry", "junior", "mid", "senior", "lead", "manager", "executive", "unspecified"] = "unspecified"
+    shift: Literal["day", "night", "rotational", "flexible", "unspecified"] = "unspecified"
+    qualifications: list[Qualification] = Field(default_factory=list)
+
+
+class JobExtraction(SkillExtraction):
+    """Full extraction: skills, every fact, and the job profile (Gemini-only mode)."""
+
+    profile: Optional[JobProfile] = None
